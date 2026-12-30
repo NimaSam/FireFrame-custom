@@ -164,7 +164,7 @@ public class HomeScreen extends FrameLayout {
     LinearLayout dockRow;
     HorizontalScrollView dockScroller;
     TextView arrowLeft, arrowRight; // with separate tiles: more apps off to that side
-    TextView caption, clock, dateLine;
+    TextView caption, clock, dateLine, persianDateLine;
     final SettingsPages settings = new SettingsPages(this);
     final Look look = new Look(this);
     final Wallpapers wall = new Wallpapers(this);
@@ -273,6 +273,14 @@ public class HomeScreen extends FrameLayout {
         dateLine.setShadowLayer(px(10), 0, px(1), 0x80000000);
         dateLine.setVisibility(View.GONE);
         base.addView(dateLine, at(142, 140, -2, -2));
+        persianDateLine = new TextView(ctx);
+        style(persianDateLine, 26, Typeface.createFromAsset(ctx.getAssets(), "fonts/Vazirmatn-Medium.ttf"));
+        persianDateLine.setTextLocale(new java.util.Locale("fa"));
+        persianDateLine.setTextDirection(View.TEXT_DIRECTION_RTL);
+        persianDateLine.setSingleLine();
+        persianDateLine.setTextColor(0xFFE0E7F0);
+        persianDateLine.setShadowLayer(px(10), 0, px(1), 0x80000000);
+        base.addView(persianDateLine, at(114, 174, -2, -2));
 
         // Top right: night mode (when turned on in the settings), wallpaper, all apps, settings.
         moonBtn = addIconView(new HudIcon(this, QuickMenu.HUD_SLEEP), 1920 - 140 - 76 * 4 - 24 * 3, new View.OnClickListener() {
@@ -2416,6 +2424,7 @@ public class HomeScreen extends FrameLayout {
 
     private void showWeather(LocalWeather.Reading reading) {
         weatherReading = reading;
+        look.updateDateLine();
         weatherCity.setText(WeatherLocation.load(ctx).city);
         weatherCalendarStatus.setText(reading != null && !reading.holidaysAvailable ? "Holidays unavailable" : "");
         setWeatherImage(weatherIcon, reading == null ? null : reading.icon);

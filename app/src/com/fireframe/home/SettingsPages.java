@@ -102,6 +102,7 @@ final class SettingsPages {
         new Setting("clock", "Clock", "auto", new String[] {"auto", "12", "24"}, new String[] {"Auto", "12-hour", "24-hour"}),
         new Setting("clock_size", "Clock size", "normal", new String[] {"small", "normal", "large"}, new String[] {"Small", "Normal", "Large"}),
         new Setting("date", "Date", "off", OFF_ON, OFF_ON_SHOWN),
+        new Setting("persian_date", "Show Persian date", "on", OFF_ON, OFF_ON_SHOWN),
         new Setting("Weather", WEATHER_SETTINGS),
         new Setting("Background", BACKGROUND_SETTINGS),
         new Setting("Night mode", NIGHT_SETTINGS),

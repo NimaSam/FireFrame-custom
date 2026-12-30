@@ -21,13 +21,35 @@ final class Look {
     boolean labelsOnFocus() { return "focus".equals(s.prefs.getString("labels", "always")); }
     boolean labelsNever() { return "never".equals(s.prefs.getString("labels", "always")); }
 
-    // The clock's size, and the date and weather line under it, which moves with it.
+    // Keep the Gregorian date below the clock and the Persian date beside it.
     void applyClockSize() {
         int size = "small".equals(s.prefs.getString("clock_size", "normal")) ? 54 : "large".equals(s.prefs.getString("clock_size", "normal")) ? 84 : 66;
         if (clockSize == size) return;
         clockSize = size;
         s.clock.setTextSize(TypedValue.COMPLEX_UNIT_PX, s.px(size));
         s.dateLine.setLayoutParams(s.at(114, 74 + size, -2, -2));
+        positionPersianDate();
+    }
+
+    void positionPersianDate() {
+        s.persianDateLine.setTextSize(TypedValue.COMPLEX_UNIT_PX, s.px(Math.round(clockSize * 2f / 3f)));
+        int unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        s.clock.measure(unspecified, unspecified);
+        s.persianDateLine.measure(unspecified, unspecified);
+        int x = 112 + Math.round(s.clock.getMeasuredWidth() / s.s) + 32;
+        int y = 62 + Math.round((s.clock.getBaseline() - s.persianDateLine.getBaseline()) / s.s);
+        place(s.persianDateLine, x, y, -2, -2);
+        int moonX = s.persianDateLine.getVisibility() == View.VISIBLE
+                ? x + Math.round(s.persianDateLine.getMeasuredWidth() / s.s) + 24 : x;
+        place(s.moonBtn, moonX, 60, 76, 76);
+    }
+
+    void place(View view, int x, int y, int width, int height) {
+        if (view == null) return;
+        FrameLayout.LayoutParams next = s.at(x, y, width, height);
+        FrameLayout.LayoutParams old = (FrameLayout.LayoutParams) view.getLayoutParams();
+        if (old == null || old.leftMargin != next.leftMargin || old.topMargin != next.topMargin
+                || old.width != next.width || old.height != next.height) view.setLayoutParams(next);
     }
 
     boolean inNightWindow() {
@@ -103,10 +125,14 @@ final class Look {
 
     // The date and the weather under the clock, whichever of them are turned on.
     void updateDateLine() {
+        java.util.Date now = new java.util.Date();
+        java.util.TimeZone zone = s.weatherReading != null ? s.weatherReading.timeZone : java.util.TimeZone.getDefault();
         StringBuilder sb = new StringBuilder();
         if ("on".equals(s.prefs.getString("date", "off"))) {
             String pattern = android.text.format.DateFormat.getBestDateTimePattern(L.locale(), "EEEdMMM");
-            sb.append(new java.text.SimpleDateFormat(pattern, L.locale()).format(new java.util.Date()));
+            java.text.SimpleDateFormat date = new java.text.SimpleDateFormat(pattern, L.locale());
+            date.setTimeZone(zone);
+            sb.append(date.format(now));
         }
         String weather = ""; // The custom forecast card owns weather display.
         if (!weather.isEmpty()) {
@@ -115,5 +141,9 @@ final class Look {
         }
         if (!android.text.TextUtils.equals(s.dateLine.getText(), sb)) s.dateLine.setText(sb);
         s.dateLine.setVisibility(sb.length() == 0 ? View.GONE : View.VISIBLE);
+        String persian = PersianDate.format(now.getTime(), zone);
+        if (!android.text.TextUtils.equals(s.persianDateLine.getText(), persian)) s.persianDateLine.setText(persian);
+        s.persianDateLine.setVisibility("on".equals(s.prefs.getString("persian_date", "on")) ? View.VISIBLE : View.GONE);
+        positionPersianDate();
     }
 }
