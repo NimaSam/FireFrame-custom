@@ -1044,14 +1044,20 @@ public class HomeScreen extends FrameLayout {
         t.setBackground(pill);
         final ObjectAnimator[] fading = new ObjectAnimator[1];
         t.setOnFocusChangeListener((v, has) -> {
-            pill.setStroke(has ? px(3) : 0, 0xFFF3F4F6);
+            // A zero-width Android stroke can still draw a one-pixel hairline.
+            // Clear its colour as well so only the focused tile has a border.
+            pill.setStroke(has ? px(3) : 0, has ? 0xFFF3F4F6 : android.graphics.Color.TRANSPARENT);
             if (has) {
                 if (t.getParent() == dockRow) { lastDock = dockRow.indexOfChild(t); lastTop = -1; }
                 else { int ti = topIndex(t); if (ti >= 0) lastTop = ti; }
             }
-            // The old highlight fades out quickly and the new one comes in just after, so two neighbours
-            // are never lit at the same time.
+            // Clear the old highlight immediately; delay the new one slightly during focus travel.
             if (fading[0] != null) fading[0].cancel(); // a delayed fade-in must not outlive a quick focus change
+            // Detach the old background rather than fading its display list while the tile shrinks.
+            // Fire TV's renderer can otherwise leave clipped edges of the old focus outline behind.
+            t.setBackground(has ? pill : null);
+            if (!has) pill.setAlpha(0);
+            if (t.getParent() instanceof View) ((View)t.getParent()).invalidate();
             Object nm = t.getTag(); // a dock tile whose name shows only when it is selected
             if (nm instanceof Reveal) ((Reveal) nm).set(has, !(snap || !isShown()));
             if (snap || !isShown()) { // out of sight, or put in place by onShown: no fade
@@ -1549,7 +1555,7 @@ public class HomeScreen extends FrameLayout {
         View[] tabs = new View[names.length];
         for (int i = 0; i < names.length; i++) {
             final int selected = i;
-            FrameLayout tab = focusTile(22, 1.02f);
+            FrameLayout tab = focusTile(22, 1f);
             tab.setId(View.generateViewId());
             TextView label = weatherLabel(tab, names[i], 0, 0, 208, 72, 34, semibold,
                     i == active ? 0xFFF3F4F6 : 0xFFCAD2DD, true);
