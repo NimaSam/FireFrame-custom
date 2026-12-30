@@ -1,5 +1,12 @@
 package com.fireframe.home;
+import android.graphics.BitmapShader;
+import android.graphics.Matrix;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import java.util.Calendar;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -11,16 +18,14 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
-import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
-import android.graphics.RectF;
-import android.graphics.Shader;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.provider.Settings;
@@ -41,6 +46,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.view.WindowManager;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -49,7 +55,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -91,27 +96,22 @@ public class HomeScreen extends FrameLayout {
             {"tv.twitch.android.viewer", "twitch"}, {"tv.twitch.android.app", "twitch"},
             {"com.tubitv", "tubi"}, {"com.tubitv.ott", "tubi"},
             {"org.jellyfin.androidtv", "jellyfin"}, {"org.xbmc.kodi", "kodi"},
+            {"com.zdf.android.mediathek", "zdf"},
+            {"de.swr.ard.avp.mobile.android.amazon", "ard"},
         };
         for (String[] e : m) LOGOS.put(e[0], e[1]);
     }
 
     // Other home screens, and Fire OS internals that list themselves as apps, never show up.
     static final Set<String> HIDDEN = new HashSet<>(Arrays.asList(
-        HomeService.AMAZON_HOME, "com.fireframe.home", "com.google.android.tvlauncher", "com.google.android.apps.tv.launcherx",
+        HomeService.AMAZON_HOME, "com.google.android.tvlauncher", "com.google.android.apps.tv.launcherx",
         "com.google.android.leanbacklauncher",
         "com.amazon.ftv.profilepicker", "com.amazon.ftv.screensaver", "com.amazon.ssm",
         "com.amazon.vizzini.ftvcds", "com.android.providers.downloads.ui"));
 
-    // Bundled wallpapers (assets/wallpapers) and the credit shown when one is picked.
-    static final String[][] WALLPAPERS = {
-        {"alpine-lake", "Alpine lake at blue hour"},
-        {"aurora", "Aurora over Antarctica  ·  ISS Expedition 40, NASA"},
-        {"citylights", "City lights under an aurora  ·  ISS Expedition 58, NASA"},
-        {"earthrise", "Earthrise  ·  Apollo 17, NASA"},
-        {"southernlights", "Aurora over the South Pacific  ·  ISS Expedition 67, NASA"},
-        {"sunrise", "Sunrise over the horizon  ·  ISS Expedition 40, NASA"},
-    };
-    static final String CUSTOM = "custom";
+    static final int DOCK = 0, DRAWER = 1, FOLDER = 2, PICK = 3; // where an app's tile is shown; PICK: choosing apps for a folder
+    static final String HIDDEN_TOKEN = "hidden"; // the grid of hidden apps; OK on one shows it again
+
     static final String MIRROR = "com.amazon.cast.sink";
     static final String AERIAL = "com.neilturner.aerialviews";
     static final String AERIAL_RESUME = "com.neilturner.aerialviews.debug";
@@ -123,24 +123,11 @@ public class HomeScreen extends FrameLayout {
     static final Set<String> UTILITY_PACKAGES = new HashSet<>(Arrays.asList(
         "com.esaba.downloader", "com.neilturner.aerialviews", "com.amazon.cloud9", "com.amazon.firetv.troubleshooting"));
 
-    final DecelerateInterpolator ease = new DecelerateInterpolator(2f);
-    final Map<String, Bitmap> logoCache = new HashMap<>();
-    final List<ViewGroup> layers = new ArrayList<>();
-
-    SharedPreferences prefs;
-    PackageManager pm;
-    int screenW, screenH;
-    float s;
-    Typeface medium, semibold;
-    FrameLayout root, base;
-    ImageView wallView;
-    GlassView glass;
-    LinearLayout dockRow;
-    TextView caption, clock, date;
     static final int WEATHER_PRIMARY = 0xFFF3F4F6;
     static final int WEATHER_SATURDAY = 0xFFFFD278;
     static final int WEATHER_HOLIDAY = 0xFFFF9B91;
     ImageView weatherIcon;
+    View weatherSurface, weatherCard;
     LocalWeather.Reading weatherReading;
     TextView weatherTemperature, weatherCondition, weatherCity, weatherCalendarStatus;
     final TextView[] forecastDays = new TextView[3];
@@ -157,37 +144,69 @@ public class HomeScreen extends FrameLayout {
     final SportsFeed.Listener sportsListener = this::showSports;
     final Runnable iptvAvailabilityChanged = () -> showSports(sportsEvents);
 
+    boolean showHiddenApps, showFavourites;
+    final View[] homeTabs = new View[4];
+    String drawerFocusPackage;
+    int drawerFilterFocus = -1;
+
+    final DecelerateInterpolator ease = new DecelerateInterpolator(2f);
+    final Map<String, Bitmap> logoCache = new HashMap<>();
+    final List<ViewGroup> layers = new ArrayList<>();
+
+    SharedPreferences prefs;
+    PackageManager pm;
+    int screenW, screenH;
+    float s;
+    Typeface medium, semibold;
+    FrameLayout root, base;
+    ImageView wallView, wallFade; // wallFade fades the next photo in over wallView
+    GlassView glass;
+    LinearLayout dockRow;
+    HorizontalScrollView dockScroller;
+    TextView arrowLeft, arrowRight; // with separate tiles: more apps off to that side
+    TextView caption, clock, dateLine;
+    final SettingsPages settings = new SettingsPages(this);
+    final Look look = new Look(this);
+    final Wallpapers wall = new Wallpapers(this);
+    final MoveMode move = new MoveMode(this);
+    final QuickMenu hud = new QuickMenu(this);
+    final Folders folders = new Folders(this);
+    final Welcome welcome = new Welcome(this);
+    final List<ObjectAnimator> wiggles = new ArrayList<>(); // tiles wiggling while their menu is open
+    final List<View> wiggling = new ArrayList<>();
+    TextView moveHint;
+
     // TextClock stops ticking in an overlay window, so the time is kept here: updated on the minute.
+    // The same minute tick also keeps the date and weather, and moves the slideshow on.
     final Runnable tick = new Runnable() {
         @Override public void run() {
-            java.util.Date now = new java.util.Date();
-            clock.setText(android.text.format.DateFormat.format(
-                    android.text.format.DateFormat.is24HourFormat(ctx) ? "H:mm" : "h:mm", now));
-            date.setText(android.text.format.DateFormat.format("EEEE, d MMMM", now));
-            LocalWeather.update(ctx, HomeScreen.this::showWeather);
+            String clockPref = prefs.getString("clock", "auto");
+            boolean h24 = "24".equals(clockPref) || ("auto".equals(clockPref) && android.text.format.DateFormat.is24HourFormat(ctx));
+            CharSequence time = android.text.format.DateFormat.format(h24 ? "H:mm" : "h:mm", new java.util.Date());
+            if (!android.text.TextUtils.equals(clock.getText(), time)) clock.setText(time); // else no need to draw again
+            wall.maybeSlide();
+            look.applyNight();
+            wall.fetchDaily();
+            look.updateDateLine();
+            boolean forecastOn = !"off".equals(prefs.getString("weather", "on"));
+            weatherSurface.setVisibility(forecastOn ? VISIBLE : GONE);
+            weatherCard.setVisibility(forecastOn ? VISIBLE : GONE);
+            if (forecastOn) LocalWeather.update(ctx, HomeScreen.this::showWeather);
             SportsFeed.update(ctx, sportsListener);
             removeCallbacks(this);
             postDelayed(this, 60000 - System.currentTimeMillis() % 60000);
         }
     };
-    Bitmap blur;
     List<String> dock = new ArrayList<>();
     boolean appsChanged;
-    String shownWallpaper;
     static int dockVersion;
-    boolean showHiddenApps;
-    boolean showFavourites;
-    final View[] homeTabs = new View[4];
-    String drawerFocusPackage;
-    int drawerFilterFocus = -1;
     static int lastDock; // the dock app last focused, in either copy
+    static int lastTop = -1; // top-right button last focused (-1 = dock), in either copy
     int seenDockVersion = -1;
-    static int photoVersion; // bumped when fireframe.sh wallpaper sends a new photo
-    int seenPhotoVersion;
-
-    // The wallpaper and its blur, shared by the app and the overlay so they're decoded once.
-    static String cachedKey;
-    static Bitmap cachedPhoto, cachedBlur;
+    int builtTileW; // the dock tile width the dock was last built with
+    String builtLook; // the dock style and icons it was built with: changed in the other copy, it is built again
+    boolean dockBuilt;
+    ValueAnimator dockAnim;
 
     final BroadcastReceiver timeChanged = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) { tick.run(); }
@@ -197,6 +216,7 @@ public class HomeScreen extends FrameLayout {
         @Override public void onReceive(Context c, Intent i) {
             appsChanged = true;
             if (hasWindowFocus() && layers.isEmpty()) buildDock();
+            else if (waiting) ((HomeService) ctx).getReadySoon();
         }
     };
 
@@ -206,6 +226,8 @@ public class HomeScreen extends FrameLayout {
         super(c);
         ctx = c;
         prefs = ctx.getSharedPreferences("fireframe", Context.MODE_PRIVATE);
+        CustomUpgrade.migrate(prefs);
+        L.lang = prefs.getString("lang", "auto");
         pm = ctx.getPackageManager();
         DisplayMetrics dm = new DisplayMetrics();
         ((WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getRealMetrics(dm);
@@ -220,29 +242,59 @@ public class HomeScreen extends FrameLayout {
         wallView = new ImageView(ctx);
         wallView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         root.addView(wallView, new FrameLayout.LayoutParams(-1, -1));
+        wallFade = new ImageView(ctx);
+        wallFade.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        wallFade.setAlpha(0f);
+        root.addView(wallFade, new FrameLayout.LayoutParams(-1, -1));
         View scrim = new View(ctx);
-        scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xA0000000, 0}));
-        root.addView(scrim, new FrameLayout.LayoutParams(-1, px(420)));
-        View bottomScrim = new View(ctx);
-        bottomScrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0, 0x85000000}));
-        root.addView(bottomScrim, new FrameLayout.LayoutParams(-1, px(480), Gravity.BOTTOM));
+        scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0x66000000, 0}));
+        root.addView(scrim, new FrameLayout.LayoutParams(-1, px(300)));
 
         base = new FrameLayout(ctx);
         root.addView(base, new FrameLayout.LayoutParams(-1, -1));
+        // Night mode: a dark, warm veil over everything, kept on top of the menus too.
+        nightScrim = new View(ctx);
+        nightScrim.setBackgroundColor(0xFF140A02);
+        nightScrim.setAlpha(0f);
+        root.addView(nightScrim, new FrameLayout.LayoutParams(-1, -1));
 
         clock = new TextView(ctx);
-        style(clock, 66, semibold);
-        clock.setTextColor(WEATHER_PRIMARY);
-        clock.setFontFeatureSettings("tnum");
+        style(clock, 66, medium);
         clock.setShadowLayer(px(16), 0, px(2), 0x40000000);
         base.addView(clock, at(112, 62, -2, -2));
 
-        date = homeLabel(114, 139, 27);
+        // Under the clock: the date and the weather, if they're turned on in the settings.
+        dateLine = new TextView(ctx);
+        style(dateLine, 28, medium);
+        dateLine.setSingleLine();
+        dateLine.setMaxWidth(px(1200));
+        dateLine.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        dateLine.setAlpha(0.85f);
+        dateLine.setShadowLayer(px(10), 0, px(1), 0x80000000);
+        dateLine.setVisibility(View.GONE);
+        base.addView(dateLine, at(142, 140, -2, -2));
+
+        // Top right: night mode (when turned on in the settings), wallpaper, all apps, settings.
+        moonBtn = addIconView(new HudIcon(this, QuickMenu.HUD_SLEEP), 1920 - 140 - 76 * 4 - 24 * 3, new View.OnClickListener() {
+            @Override public void onClick(View v) { look.toggleNight(); }
+        });
+        imageBtn = addIcon("image", 1920 - 140 - 76 * 3 - 24 * 2, new View.OnClickListener() {
+            @Override public void onClick(View v) { wall.nextWallpaper(); }
+        });
+        gridBtn = addIcon("grid_view", 1920 - 140 - 76 * 2 - 24, new View.OnClickListener() {
+            @Override public void onClick(View v) { openDrawer(v); }
+        });
+        settingsBtn = addIcon("settings", 1920 - 140 - 76, new View.OnClickListener() {
+            @Override public void onClick(View v) { openSettingsMenu(v); }
+        });
+        moonBtn.setLayoutParams(at(400,60,76,76)); base.removeView(imageBtn); base.removeView(gridBtn); base.removeView(settingsBtn);
+        addNavigation(base, 0);
+        imageBtn = homeTabs[0]; gridBtn = homeTabs[1]; settingsBtn = homeTabs[3];
         buildWeatherWidget();
         buildSportsWidget();
-
-        addNavigation(base, 0);
+        TextView appsHeading = homeLabel(112, 596, 30);
+        appsHeading.setTypeface(semibold); appsHeading.setText("Your apps");
+        fixTopFocus();
 
         caption = new TextView(ctx);
         style(caption, 22, medium);
@@ -253,26 +305,1243 @@ public class HomeScreen extends FrameLayout {
         clp.rightMargin = px(140);
         base.addView(caption, clp);
 
+        // While a dock tile is being moved: what the remote does.
+        moveHint = new TextView(ctx);
+        style(moveHint, 26, medium);
+        moveHint.setGravity(Gravity.CENTER);
+        moveHint.setShadowLayer(px(10), 0, px(1), 0x80000000);
+        moveHint.setVisibility(View.GONE);
+        base.addView(moveHint, at(0, 934, 1920, -2));
+
         // The dock: a frosted glass bar, its apps scrolling sideways inside it.
-        glass = new GlassView(ctx, 30, 0x50111822);
-        glass.edge.setColor(0);
-        HorizontalScrollView scroller = new HorizontalScrollView(ctx);
-        scroller.setHorizontalScrollBarEnabled(false);
-        scroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        scroller.setPadding(px(18), px(14), px(18), px(14));
-        scroller.setClipToPadding(false);
+        glass = new GlassView(this, 46, look.glassTint());
+        dockScroller = new HorizontalScrollView(ctx) {
+            @Override
+            protected int computeScrollDeltaToGetChildRectOnScreen(Rect r) {
+                if (dockTiles()) return tileScrollDelta(r);
+                // The scroll view ignores its own padding here, so after a scroll the first or last tile would sit
+                // on the glass bar's edge, under its rounded corner. Keep the padding around the selected tile.
+                Rect padded = new Rect(r);
+                padded.inset(-getPaddingLeft(), 0);
+                return super.computeScrollDeltaToGetChildRectOnScreen(padded);
+            }
+
+            @Override
+            protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+                super.onScrollChanged(l, t, oldl, oldt);
+                updateArrows();
+            }
+        };
+        dockScroller.setHorizontalScrollBarEnabled(false);
+        dockScroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
         dockRow = new LinearLayout(ctx);
         dockRow.setClipChildren(false); // focused tiles grow a little past the row
-        scroller.setClipChildren(false);
-        scroller.addView(dockRow, new FrameLayout.LayoutParams(-2, -1));
-        glass.addView(scroller, new FrameLayout.LayoutParams(-1, -1));
-        TextView appsHeading = homeLabel(112, 596, 30);
-        appsHeading.setTypeface(semibold);
-        appsHeading.setText("Your apps");
-        base.addView(glass, at(100, 650, 1720, 244));
+        dockRow.addOnLayoutChangeListener((rv, l1, t1, r1, b1, l0, t0, r0, b0) -> updateArrows());
+        dockScroller.setClipChildren(false);
+        dockScroller.addView(dockRow, new FrameLayout.LayoutParams(-2, -1));
+        glass.addView(dockScroller, new FrameLayout.LayoutParams(-1, -1));
+        base.addView(glass, at(100, 910 - (tileH() + 30), 1720, tileH() + 30));
+        arrowLeft = dockArrow("‹");
+        arrowRight = dockArrow("›");
 
-        showWallpaper(wallpaperKey());
+        wall.showWallpaper(wall.wallpaperKey());
         buildDock();
+        look.applyNight();
+        look.applyClockSize();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        IntentFilter f = new IntentFilter();
+        f.addAction(Intent.ACTION_PACKAGE_ADDED);
+        f.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        f.addAction(Intent.ACTION_PACKAGE_CHANGED);
+        f.addDataScheme("package");
+        ctx.registerReceiver(packagesChanged, f);
+        IntentFilter time = new IntentFilter(Intent.ACTION_TIME_CHANGED); // the TV syncs its clock after boot
+        time.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        ctx.registerReceiver(timeChanged, time);
+        tick.run();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        ctx.unregisterReceiver(packagesChanged);
+        ctx.unregisterReceiver(timeChanged);
+        removeCallbacks(tick);
+        move.cancelMoveQuiet();
+        super.onDetachedFromWindow();
+    }
+
+    // fireframe.sh wallpaper starts the app with --es wallpaper custom (or a bundled name), and
+    // --es from <photo in /data/local/tmp>: since Android 11 adb can't write into the app's folder.
+    // More extras, for fireframe.sh: --es fromdir <folder of photos in /data/local/tmp> for the slideshow,
+    // --es slide <minutes>, --es weather_city <city or off>, and --es welcome run for the setup guide, and --es set key=value,key=value for any setting with a list of values.
+    void applyExtras(Intent intent) {
+        String w = intent == null ? null : intent.getStringExtra("wallpaper");
+        String from = intent == null ? null : intent.getStringExtra("from");
+        String fromDir = intent == null ? null : intent.getStringExtra("fromdir");
+        String slide = intent == null ? null : intent.getStringExtra("slide");
+        String city = intent == null ? null : intent.getStringExtra("weather_city");
+        if (intent != null && "run".equals(intent.getStringExtra("welcome"))) post(welcome::start); // from fireframe.sh setup
+        if (intent != null && "apps".equals(intent.getStringExtra("open"))) { // from the quick menu
+            post(() -> { if (layers.isEmpty() && move.moving == null) openDrawer(dockRow.getChildCount() > 0 ? dockRow.getChildAt(0) : base); });
+        }
+        String set = intent == null ? null : intent.getStringExtra("set"); // "night=manual,dock_size=compact"
+        if (set != null) {
+            for (String kv : set.split(",")) {
+                String[] p = kv.split("=", 2);
+                SettingsPages.Setting st = SettingsPages.find(p[0]);
+                if (p.length == 2 && st != null && st.values != null && Arrays.asList(st.values).contains(p[1])) settings.set(st, p[1]);
+            }
+        }
+        if (slide != null && Arrays.asList(SettingsPages.SLIDE_VALUES).contains(slide)) {
+            prefs.edit().putString("slide", slide).putLong("slide_at", System.currentTimeMillis()).apply();
+        }
+        if (city != null) settings.setCity(city.trim(), null);
+        if (fromDir != null && wall.copyPhotos(new File(fromDir)) && w == null) {
+            List<String> c = wall.choices();
+            for (String k : c) if (k.startsWith(Wallpapers.PHOTO)) { w = k; break; }
+        }
+        if (from != null && wall.customWallpaper() != null) {
+            try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(wall.customWallpaper())) {
+                byte[] buf = new byte[65536];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            } catch (Exception e) {
+                return;
+            }
+        }
+        if (w == null || !wall.choices().contains(w)) return;
+        if (Wallpapers.CUSTOM.equals(w)) Wallpapers.photoVersion++; // a new photo under the same name
+        prefs.edit().putString("wallpaper", w).apply();
+    }
+
+    // Called whenever this screen comes to the front: catch up on changes made by the other copy
+    // (the app or the overlay) or by installs and uninstalls. reset: Home was pressed, so close any
+    // menus and go back to the dock.
+    static long homeResetAt; // when the overlay last took a Home press
+    boolean snap; // while set, a focus change shows at once instead of fading
+    View nightScrim, moonBtn, imageBtn, gridBtn, settingsBtn;
+
+    // HomeService keeps the overlay drawn in a window that can't be seen. Until that is shown, nothing needs to fade.
+    boolean waiting;
+
+    @Override
+    public boolean isShown() {
+        return !waiting && super.isShown();
+    }
+
+    // Makes the waiting overlay look the way the next press on Home shows it: on the dock, and up to date. The app may
+    // be in use meanwhile, so what the two share about the focus stays as it is.
+    void getReady() {
+        int dockApp = lastDock, top = lastTop;
+        long resetAt = homeResetAt;
+        onShown(true);
+        lastDock = dockApp;
+        lastTop = top;
+        homeResetAt = resetAt;
+    }
+
+    // The overlay must not pass its focus on to the first button when it hides or shows: that button would be lit
+    // for a moment and the focus would seem to jump from there to the dock. So focus is blocked until onShown
+    // has put it on the dock.
+    @Override
+    public void setVisibility(int visibility) {
+        setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+        super.setVisibility(visibility);
+    }
+
+    int topIndex(View v) {
+        for (int i=0;i<homeTabs.length;i++) if (v==homeTabs[i]) return i;
+        return v==moonBtn ? 4 : -1;
+    }
+    View topButton(int i) {
+        return i==4 ? (moonBtn.getVisibility()==VISIBLE ? moonBtn : null) : i>=0 && i<homeTabs.length ? homeTabs[i] : null;
+    }
+    void onShown(boolean reset) {
+        // Home opens the overlay first and the app a moment later. Both must end up the same, or the focus
+        // would jump from the dock back to where it was: so the app does the overlay's reset too.
+        setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
+        long now = System.currentTimeMillis();
+        if (reset) {
+            homeResetAt = now;
+            lastTop = -1;
+        } else if (ctx instanceof Activity && now - homeResetAt < 15000) {
+            reset = true;
+            homeResetAt = 0;
+        }
+        if (move.moving != null) move.endMove(false); // Home pressed mid-move: put the tile back
+        // Settings changed in the other copy (the app or the overlay) show up here too.
+        L.lang = prefs.getString("lang", "auto");
+        look.applyGlass();
+        look.applyNight();
+        look.applyClockSize();
+        tick.run();
+
+        if (reset) while (!layers.isEmpty()) closeLayer();
+        if (!wall.wallpaperKey().equals(wall.shownWallpaper) || wall.seenPhotoVersion != Wallpapers.photoVersion) wall.showWallpaper(wall.wallpaperKey());
+        if (layers.isEmpty() && dockChanged()) buildDock();
+        if (!layers.isEmpty() || dockRow.getChildCount() == 0) return;
+        View f = findFocus();
+        // Both copies keep focus on the same dock app or top button, so swapping one for the other can't be seen.
+        if (reset || f == null || f.getParent() == dockRow) {
+            snap = true;
+            View target = lastTop >= 0 ? topButton(lastTop) : null;
+            if (target == null) target = dockRow.getChildAt(Math.min(lastDock, dockRow.getChildCount() - 1));
+            target.requestFocus();
+            snap = false;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (move.moving != null) return move.moveKey(e);
+        // A held OK that arrives as a long-press event (adb, some remotes) picks up the dock tile too.
+        if ((e.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER || e.getKeyCode() == KeyEvent.KEYCODE_ENTER)
+                && e.getAction() == KeyEvent.ACTION_DOWN && (e.getFlags() & KeyEvent.FLAG_LONG_PRESS) != 0 && layers.isEmpty()) {
+            View f = findFocus();
+            if (f != null && f.getParent() == dockRow) {
+                move.startMove(f);
+                return true;
+            }
+        }
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (e.getAction() == KeyEvent.ACTION_UP && !layers.isEmpty()) closeLayer();
+            return true; // home screen: nothing behind it
+        }
+        if (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && e.getAction() == KeyEvent.ACTION_DOWN && layers.isEmpty()
+                && "on".equals(prefs.getString("down_apps", "off"))) {
+            View f = findFocus();
+            if (f != null && f.getParent() == dockRow) {
+                openDrawer(f);
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    // The keys a move does not take come here, to the usual handling.
+    boolean superDispatchKeyEvent(KeyEvent e) { return super.dispatchKeyEvent(e); }
+
+    // ---- Apps ----
+
+    // Every app that can be opened, by name, except the ones the user hid.
+    Map<String, String> installed() {
+        Map<String, String> all = installedAll(), shown = new LinkedHashMap<>();
+        String hidden = prefs.getString("hidden_apps", "");
+        for (Map.Entry<String, String> a : all.entrySet()) if (!CsvList.has(hidden, a.getKey())) shown.put(a.getKey(), a.getValue());
+        return shown;
+    }
+
+    // Every app that can be opened, hidden ones too.
+    Map<String, String> installedAll() {
+        final Map<String, String> labels = new HashMap<>();
+        for (String cat : new String[] {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
+            for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(cat), 0)) {
+                String p = r.activityInfo.packageName;
+                if (!p.equals(ctx.getPackageName()) && !HIDDEN.contains(p) && !labels.containsKey(p))
+                    labels.put(p, r.activityInfo.applicationInfo.loadLabel(pm).toString());
+            }
+        }
+        if (mirrorAvailable()) labels.put(MIRROR, "Screen mirroring");
+        if (!Inputs.available(ctx).isEmpty()) labels.put(HdmiPorts.TILE, L.t("Inputs"));
+        if (labels.containsKey(AERIAL)) { labels.put(AERIAL, "Nature screensaver"); labels.remove(AERIAL_RESUME); }
+        else if (labels.containsKey(AERIAL_RESUME)) labels.put(AERIAL_RESUME, "Nature screensaver");
+        List<String> names = new ArrayList<>(labels.keySet());
+        Collections.sort(names, (a, b) -> labels.get(a).compareToIgnoreCase(labels.get(b)));
+        Map<String, String> sorted = new LinkedHashMap<>();
+        for (String p : names) sorted.put(p, labels.get(p));
+        return sorted;
+    }
+
+    List<String> dockApps(Map<String, String> apps) {
+        List<String> out = new ArrayList<>();
+        String saved = prefs.getString("dock", null);
+        if (saved != null) {
+            for (String p : saved.split(",")) {
+                if (p.startsWith(Folders.FOLDER_PREFIX) ? !folders.folderApps(p, apps).isEmpty() : apps.containsKey(p)) out.add(p); // empty folders go
+            }
+            return out;
+        }
+        for (String p : DEFAULT_DOCK) if (apps.containsKey(p) && !out.contains(p)) out.add(p);
+        for (String p : apps.keySet()) {
+            if (out.size() >= 6) break;
+            if (!out.contains(p) && !isSystem(p)) out.add(p);
+        }
+        return out;
+    }
+
+    boolean isSystem(String p) {
+        if (HdmiPorts.TILE.equals(p)) return true;
+        try {
+            return (pm.getApplicationInfo(p, 0).flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+        } catch (PackageManager.NameNotFoundException e) {
+            return true;
+        }
+    }
+
+    // Dock size, in the 1920x1080 layout. Compact fits a seventh app on the dock.
+    boolean compact() { return "compact".equals(prefs.getString("dock_size", "normal")); }
+    int tileW() { return compact() ? 240 : 288; }
+    int tileH() { return compact() ? 168 : 200; }
+
+    // Dock style "Separate tiles": no glass bar, the tiles sit lower with a gap between them, and only whole tiles
+    // are in view: the dock scrolls one tile at a time and arrows show that more apps are off to the side.
+    boolean dockTiles() { return "tiles".equals(prefs.getString("dock_style", "glass")); }
+    String iconMode() { return prefs.getString("icons", "white"); }
+    boolean colorIcons() { return "color".equals(iconMode()); }
+    boolean appUsesDefaultIcon(String packageName) {
+        Set<String> overrides = new HashSet<>(Arrays.asList(prefs.getString("icon_default_apps", "").split(",")));
+        return overrides.contains(packageName);
+    }
+    void setAppDefaultIcon(String packageName, boolean enabled) {
+        Set<String> overrides = new HashSet<>(Arrays.asList(prefs.getString("icon_default_apps", "").split(",")));
+        if (enabled) overrides.add(packageName); else overrides.remove(packageName);
+        overrides.remove("");
+        prefs.edit().putString("icon_default_apps", joinPackages(overrides)).apply();
+        buildDock();
+    }
+    String joinPackages(Set<String> packages) {
+        StringBuilder out = new StringBuilder();
+        for (String value : packages) { if (out.length() > 0) out.append(','); out.append(value); }
+        return out.toString();
+    }
+    // Either copy can change these while the other is waiting for the remote.
+    String dockLook() {
+        return dockTiles() + "," + dockFit() + "," + dockCenter() + "," + prefs.getString("labels", "always")
+                + "," + L.code() + "," + iconMode() + "," + prefs.getString("icon_default_apps", "")
+                + ";" + prefs.getString("hidden_apps", "");
+    }
+
+    boolean dockChanged() {
+        return appsChanged || seenDockVersion != dockVersion || builtTileW != tileW() || !dockLook().equals(builtLook);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        // An overlay menu can stay open after the activity resumes.
+        if (focused && ctx instanceof Activity && layers.isEmpty() && dockChanged()) buildDock();
+    }
+
+    int dockGapPx() { return dockTiles() ? px(8) : 0; } // on each side of a tile
+    int dockStepPx() { return px(tileW()) + 2 * dockGapPx(); }
+    int dockVisible() { return Math.max(1, (px(1920) - 2 * px(70)) / dockStepPx()); } // 70 leaves the screen edges to the arrows
+
+    LinearLayout.LayoutParams dockTileParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(tileW()), px(tileH()));
+        lp.setMargins(dockGapPx(), 0, dockGapPx(), 0);
+        return lp;
+    }
+
+    // Separate tiles: scroll just far enough to bring the selected tile into view, always by whole tiles.
+    int tileScrollDelta(Rect r) {
+        int step = dockStepPx(), x = dockScroller.getScrollX(), n = dockVisible();
+        int maxFirst = Math.max(0, dockRow.getChildCount() - n);
+        int i = (r.centerX() - dockScroller.getPaddingLeft()) / step;
+        int first = Math.min(maxFirst, Math.round((float) x / step));
+        if (i < first) first = i;
+        else if (i >= first + n) first = i - n + 1;
+        return Math.max(0, Math.min(maxFirst, first)) * step - x;
+    }
+
+    TextView dockArrow(String symbol) {
+        TextView a = new TextView(ctx);
+        style(a, 48, medium);
+        a.setText(symbol);
+        a.setGravity(Gravity.CENTER);
+        a.setShadowLayer(px(8), 0, 0, 0xCC000000);
+        a.setVisibility(View.GONE);
+        base.addView(a, at(0, 0, 50, 50));
+        return a;
+    }
+
+    void updateArrows() {
+        if (arrowLeft == null) return;
+        boolean on = dockTiles();
+        int x = dockScroller.getScrollX();
+        int max = dockRow.getWidth() - (dockScroller.getWidth() - dockScroller.getPaddingLeft() - dockScroller.getPaddingRight());
+        arrowLeft.setVisibility(on && x > 0 ? View.VISIBLE : View.GONE);
+        arrowRight.setVisibility(on && x < max ? View.VISIBLE : View.GONE);
+    }
+
+    void saveDock() {
+        // Hidden apps aren't in the shown dock, but they keep a place in the saved one: shown again, they are back on the dock.
+        List<String> saved = new ArrayList<>(dock);
+        for (String p : prefs.getString("dock", "").split(",")) {
+            if (!p.isEmpty() && !saved.contains(p) && CsvList.has(prefs.getString("hidden_apps", ""), p)) saved.add(p);
+        }
+        prefs.edit().putString("dock", TextUtils.join(",", saved)).apply();
+        dockVersion++;
+    }
+
+    void buildDock() {
+        move.cancelMoveQuiet(); // the tiles are about to be replaced
+        appsChanged = false;
+        seenDockVersion = dockVersion;
+        Map<String, String> apps = installed();
+        View focused = findFocus();
+        boolean onDock = focused != null && focused.getParent() == dockRow;
+        int keep = onDock && hasWindowFocus() ? dockRow.indexOfChild(focused) : Math.max(0, lastDock);
+        dock = dockApps(apps);
+        builtTileW = tileW();
+        builtLook = dockLook();
+        layoutDock(dockBuilt && !waiting);
+        dockBuilt = true;
+        // Removing the focused tile makes Android focus something else for a moment, a top button: that isn't the
+        // user going there, so without the remote (see onShown) lastTop is put back below.
+        int top = lastTop;
+        dockRow.removeAllViews();
+        for (String p : dock) {
+            View t = p.equals(MIRROR) ? mirrorTile() : p.startsWith(Folders.FOLDER_PREFIX) ? folders.folderTile(p, tileW(), tileH()) : tile(p, apps.get(p), tileW(), tileH(), DOCK, null);
+            dockRow.addView(t, dockTileParams());
+        }
+        if (dock.isEmpty()) {
+            View add = plusTile();
+            add.setOnClickListener(folders::openDockPicker);
+            dockRow.addView(add, dockTileParams());
+        }
+        fixDockEdges();
+        if (layers.isEmpty() && (onDock || (focused == null && top < 0))) {
+            snap = true;
+            dockRow.getChildAt(Math.min(keep, dockRow.getChildCount() - 1)).requestFocus();
+            snap = false;
+        }
+        if (!hasWindowFocus()) lastTop = top;
+    }
+
+    boolean dockFit() { return "on".equals(prefs.getString("dock_fit", "off")); }
+    boolean dockCenter() { return "center".equals(prefs.getString("dock_align", "center")); }
+
+    // Where a dock for this many tiles sits, in the 1920x1080 layout: the full width, or with "Dynamic dock" on,
+    // centred and only as wide as its tiles. The quick menu uses it too, so both docks are the same size.
+    int[] dockBox(int tiles) {
+        int h = tileH() + 30;
+        int w = dockFit() ? Math.min(1800, Math.max(1, tiles) * tileW() + 30) : 1720; // 1800 leaves room for six full tiles
+        return new int[] {(1920 - w) / 2, 910 - h, w, h};
+    }
+
+    // The dock's place. A change of width glides smoothly, always around the centre.
+    void layoutDock(boolean animate) {
+        boolean tiles = dockTiles();
+        // Separate tiles: the dock spans the screen and its tiles end at y 950. The side padding leaves room for
+        // exactly dockVisible() tiles and clips the next one away.
+        int[] box = tiles ? new int[] {0, 935 - tileH(), 1920, tileH() + 30} : dockBox(dock.size()); // an empty dock still shows its plus tile
+        glass.transparent = tiles;
+        glass.invalidate();
+        if (tiles) {
+            int visible = dockCenter() ? Math.min(dockVisible(), Math.max(1, dock.size())) : dockVisible();
+            int side = (px(1920) - visible * dockStepPx()) / 2;
+            dockScroller.setPadding(side, 0, side, 0);
+            dockScroller.setClipToPadding(true);
+            dockRow.setPadding(0, px(15), 0, px(15)); // room for a focused tile to grow, inside the clip
+        } else {
+            // Centred dock: the scroll view keeps a narrower row on the left, so the leftover space becomes
+            // padding on both sides. When the tiles don't fit, the padding goes back to the glass bar's edge.
+            int pad = px(15);
+            int content = Math.max(1, dock.size()) * px(tileW()); // glass tiles have no gap between them
+            int extra = dockCenter() ? Math.max(0, (px(box[2]) - 2 * pad - content) / 2) : 0;
+            dockScroller.setPadding(pad + extra, pad, pad + extra, pad);
+            dockScroller.setClipToPadding(false);
+            dockRow.setPadding(0, 0, 0, 0);
+        }
+        moveHint.setLayoutParams(at(0, box[1] + box[3] + 24, 1920, -2));
+        boolean labelShown = !look.labelsOnFocus() && !look.labelsNever();
+        int arrowY = box[1] + 15, arrowH = labelShown ? tileH() - 60 : tileH(); // level with the icon, not the name
+        arrowLeft.setLayoutParams(at(10, arrowY, 50, arrowH));
+        arrowRight.setLayoutParams(at(1860, arrowY, 50, arrowH));
+        updateArrows();
+        final FrameLayout.LayoutParams to = at(box[0], box[1], box[2], box[3]);
+        if (dockAnim != null) dockAnim.cancel();
+        final FrameLayout.LayoutParams now = (FrameLayout.LayoutParams) glass.getLayoutParams();
+        if (!animate || glass.getWidth() == 0 || (now.width == to.width && now.leftMargin == to.leftMargin && now.height == to.height)) {
+            glass.setLayoutParams(to);
+            return;
+        }
+        final int fromWidth = now.width;
+        dockAnim = ValueAnimator.ofFloat(0f, 1f);
+        dockAnim.setDuration(260);
+        dockAnim.setInterpolator(move.smooth);
+        dockAnim.addUpdateListener(a -> {
+            float f = (float) a.getAnimatedValue();
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) glass.getLayoutParams();
+            int width = Math.round(fromWidth + (to.width - fromWidth) * f);
+            lp.width = width;
+            lp.leftMargin = Math.round((px(1920) - width) / 2f); // width is in real pixels, so the centre is too
+            lp.topMargin = to.topMargin;
+            lp.height = to.height;
+            glass.setLayoutParams(lp);
+        });
+        dockAnim.start();
+    }
+
+    // Left of the first tile and right of the last one stay on the dock. Only Up leads to the buttons above.
+    void fixDockEdges() {
+        int n = dockRow.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View v = dockRow.getChildAt(i);
+            if (v.getId() == View.NO_ID) v.setId(View.generateViewId());
+            v.setNextFocusLeftId(i == 0 ? v.getId() : View.NO_ID);
+            v.setNextFocusRightId(i == n - 1 ? v.getId() : View.NO_ID);
+        }
+    }
+
+    // The apps opened from FireFrame, latest first, for the "Recently used" row of the app drawer.
+    void noteRecent(String p) {
+        List<String> r = new ArrayList<>();
+        for (String x : prefs.getString("recent_apps", "").split(",")) if (!x.isEmpty() && !x.equals(p)) r.add(x);
+        r.add(0, p);
+        if (r.size() > 12) r = r.subList(0, 12);
+        prefs.edit().putString("recent_apps", TextUtils.join(",", r)).apply();
+    }
+
+    void launch(final String p, String label) {
+        noteRecent(p);
+        // The Appstore's screens are Amazon's launcher on Fire OS 7: leave them alone until Home.
+        if (p.equals(HomeService.APPSTORE)) {
+            HomeService.pause(false);
+            startApp(p);
+            return;
+        }
+        // On the overlay, in the 5 seconds after Home, only Amazon's launcher can open apps right away.
+        if (ctx instanceof HomeService) ((HomeService) ctx).launchThroughAmazon(label, () -> startApp(p), 0);
+        else startApp(p);
+    }
+
+    void startApp(String p) {
+        if (MIRROR.equals(p)) { openMirror(); return; }
+        Intent i = pm.getLeanbackLaunchIntentForPackage(p);
+        if (i == null) i = pm.getLaunchIntentForPackage(p);
+        try {
+            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            showCaption(L.t("Couldn't open that app"));
+        }
+    }
+
+    // ---- Tiles ----
+
+    View tile(final String p, String label, int w, int h, final int where, final String folder) {
+        return tile(p, label, w, h, where, folder, false);
+    }
+
+    View tile(final String p, String label, int w, int h, final int where, final String folder, boolean forceMonochrome) {
+        FrameLayout t = focusTile(32, 1.04f);
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        ImageView icon = new ImageView(ctx);
+        styleDockSurface(col);
+        boolean appDefaultOverride = appUsesDefaultIcon(p);
+        boolean defaultIcon = appDefaultOverride || (!forceMonochrome && "white".equals(iconMode()));
+        boolean forceWhite = !appDefaultOverride && (forceMonochrome || "auto".equals(iconMode()));
+        boolean inColor = !forceMonochrome && !appDefaultOverride && colorIcons(); // the preview is always white
+        String logo = defaultIcon ? LOGOS.get(p) : null;
+        if (HdmiPorts.TILE.equals(p)) {
+            setInputIcon(icon);
+            col.addView(icon, new LinearLayout.LayoutParams(px(82), px(82)));
+        } else if (logo != null) {
+            icon.setImageBitmap(logo(logo));
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            col.addView(icon, new LinearLayout.LayoutParams(px(150), px(78)));
+        } else if (inColor) { // the app's own icon, uncropped and in colour
+            setAppIcon(icon, p, true);
+            col.addView(icon, new LinearLayout.LayoutParams(px(w - 48), px(h - 84)));
+        } else if (forceWhite) {
+            setAppIcon(icon, p, false);
+            col.addView(icon, new LinearLayout.LayoutParams(px(82), px(82)));
+        } else { // legacy default: app's own icon with the simple monochrome filter
+            setLegacyMonochromeIcon(icon, p);
+            col.addView(icon, new LinearLayout.LayoutParams(px(82), px(82)));
+        }
+        TextView name = new TextView(ctx);
+        style(name, where == DOCK ? 27 : 32, medium);
+        name.setSingleLine(where != DOCK);
+        if (where == DOCK) name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setText(label);
+        name.setGravity(Gravity.CENTER);
+        name.setMaxWidth(px(w - 36));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-2, -2);
+        nlp.topMargin = px(forceMonochrome || where == DOCK ? 10 : 22);
+        col.addView(name, nlp);
+        if (forceMonochrome) {
+            t.setTag(p);
+            // Keep the override visible even if the app's name is long or hidden.
+            TextView marker = new TextView(ctx);
+            style(marker, 22, medium);
+            marker.setText(L.t("Default"));
+            marker.setAlpha(0.75f);
+            marker.setVisibility(appDefaultOverride ? View.VISIBLE : View.INVISIBLE);
+            col.addView(marker, new LinearLayout.LayoutParams(-2, -2));
+        }
+        FrameLayout.LayoutParams tileSurface = new FrameLayout.LayoutParams(-1,-1);
+        tileSurface.setMargins(px(4),px(4),px(4),px(4));
+        t.addView(col, tileSurface);
+        if (where == DOCK) {
+            if (look.labelsOnFocus()) { // the name shows only while the tile is selected, and the icon fills the room
+                t.setTag(new Reveal(name, icon));
+            } else if (look.labelsNever()) {
+                name.setVisibility(View.GONE);
+                icon.setScaleX(HIDDEN_LABEL_SCALE);
+                icon.setScaleY(HIDDEN_LABEL_SCALE);
+            }
+        } else if ("off".equals(prefs.getString("drawer_labels", "on"))) {
+            name.setVisibility(View.GONE); // app drawer, folders and pickers
+        }
+
+        t.setOnClickListener(v -> {
+            if (where == PICK) { // choosing apps for a folder: this one goes in
+                folders.pickApp(p, folder);
+                return;
+            }
+            if (HdmiPorts.TILE.equals(p)) {
+                Inputs.choose(this, v);
+                return;
+            }
+            if (p.equals(AERIAL) || p.equals(AERIAL_RESUME)) { openScreensaver(v); return; }
+            if (where == FOLDER) closeLayer(); // the folder closes as the app opens
+            launch(p, label);
+        });
+        t.setOnLongClickListener(v -> {
+            if (forceMonochrome) iconPreviewMenu(v, p, label);
+            else if (where == DOCK) move.startMove(v); // holding a dock tile picks it up
+            else if (where != PICK) appMenu(v, p, where, folder);
+            return true;
+        });
+        t.setOnKeyListener((v, k, e) -> {
+            if (k != KeyEvent.KEYCODE_MENU) return false;
+            if (e.getAction() == KeyEvent.ACTION_UP && forceMonochrome) iconPreviewMenu(v, p, label);
+            else if (e.getAction() == KeyEvent.ACTION_UP && where == DOCK) move.startMove(v); // Menu does what holding OK does
+            else if (e.getAction() == KeyEvent.ACTION_UP && where != PICK) appMenu(v, p, where, folder);
+            return true;
+        });
+        return t;
+    }
+
+    void setInputIcon(ImageView image) {
+        image.setImageResource(R.drawable.inputs);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+    }
+
+    void setLegacyMonochromeIcon(ImageView image, String packageName) {
+        try { image.setImageDrawable(pm.getApplicationIcon(packageName)); }
+        catch (PackageManager.NameNotFoundException ignored) { return; }
+        image.setColorFilter(grey());
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        rounded(image, 20);
+        image.setTag("legacy-monochrome:" + packageName);
+    }
+
+    void setAppIcon(ImageView image, String packageName, boolean inColor) {
+        try { image.setImageDrawable(pm.getApplicationIcon(packageName)); }
+        catch (PackageManager.NameNotFoundException ignored) { return; }
+        if (inColor) {
+            image.setColorFilter(null);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            image.setTag(null);
+            roundedFit(image);
+            return;
+        }
+        image.setColorFilter(grey());
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        rounded(image, 20);
+        final String tag = "monochrome:" + packageName;
+        image.setTag(tag);
+        MonochromeIconProcessor.request(pm, packageName, result -> {
+            if (!tag.equals(image.getTag()) || result == null || !result.processed()) return;
+            image.setImageBitmap(result.bitmap);
+            image.setColorFilter(null);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            image.setClipToOutline(false);
+            image.setOutlineProvider(null);
+        });
+    }
+
+    static final float HIDDEN_LABEL_SCALE = 1.2f; // the icon grows a little when there is no name under it
+
+    // "Labels: Only when selected". An unselected tile shows just its icon, a little larger and in the middle of
+    // the tile; the selected one moves its icon up and smaller and fades its name in underneath.
+    class Reveal {
+        final View name, icon;
+        final float shift;
+
+        Reveal(View name, View icon) {
+            this.name = name;
+            this.icon = icon;
+            this.shift = px(29); // half the room the name takes: the icon is moved down by this to sit in the middle
+            set(false, false);
+        }
+
+        void set(boolean selected, boolean animate) {
+            float a = selected ? 1f : 0f, y = selected ? 0f : shift, k = selected ? 1f : HIDDEN_LABEL_SCALE;
+            if (!animate) {
+                name.setAlpha(a);
+                icon.setTranslationY(y);
+                icon.setScaleX(k);
+                icon.setScaleY(k);
+                return;
+            }
+            name.animate().alpha(a).setDuration(selected ? 220 : 120).setStartDelay(selected ? 60 : 0).start();
+            icon.animate().translationY(y).scaleX(k).scaleY(k).setDuration(220).setInterpolator(ease).start();
+        }
+    }
+
+    ColorMatrixColorFilter grey() {
+        ColorMatrix m = new ColorMatrix();
+        m.setSaturation(0);
+        return new ColorMatrixColorFilter(m);
+    }
+
+    View textTile(String text, int w, int h) {
+        FrameLayout t = focusTile(32, 1.04f);
+        TextView label = new TextView(ctx);
+        style(label, 32, medium);
+        label.setText(text);
+        label.setGravity(Gravity.CENTER);
+        t.addView(label, new FrameLayout.LayoutParams(-1, -1));
+        return t;
+    }
+
+    // A thin plus, centred in its tile: the way to add apps to an open folder.
+    class PlusView extends View {
+        final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        PlusView(Context c) {
+            super(c);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(Math.max(2, px(4)));
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setColor(0xFFFFFFFF);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f, r = Math.min(getWidth(), getHeight()) * 0.4f;
+            c.drawLine(cx - r, cy, cx + r, cy, stroke);
+            c.drawLine(cx, cy - r, cx, cy + r, stroke);
+        }
+    }
+
+    View plusTile() {
+        FrameLayout t = focusTile(32, 1.04f);
+        t.addView(new PlusView(ctx), new FrameLayout.LayoutParams(px(56), px(56), Gravity.CENTER));
+        return t;
+    }
+
+    // A focusable tile: a soft glass pill fades in behind it and it lifts slightly when focused.
+    FrameLayout focusTile(int radius, final float lift) {
+        final FrameLayout t = new FrameLayout(ctx);
+        t.setFocusable(true);
+        t.setFocusableInTouchMode(true); // TVs have no touch; this just lets focus land after adb or a reboot
+        t.setClickable(true);
+        if (android.os.Build.VERSION.SDK_INT>=26) t.setDefaultFocusHighlightEnabled(false);
+        // The pill is the tile's background, so it never changes the tile's size.
+        final GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0x33FFFFFF);
+        pill.setCornerRadius(px(radius));
+        pill.setAlpha(0);
+        t.setBackground(pill);
+        final ObjectAnimator[] fading = new ObjectAnimator[1];
+        t.setOnFocusChangeListener((v, has) -> {
+            pill.setStroke(has ? px(3) : 0, 0xFFF3F4F6);
+            if (has) {
+                if (t.getParent() == dockRow) { lastDock = dockRow.indexOfChild(t); lastTop = -1; }
+                else { int ti = topIndex(t); if (ti >= 0) lastTop = ti; }
+            }
+            // The old highlight fades out quickly and the new one comes in just after, so two neighbours
+            // are never lit at the same time.
+            if (fading[0] != null) fading[0].cancel(); // a delayed fade-in must not outlive a quick focus change
+            Object nm = t.getTag(); // a dock tile whose name shows only when it is selected
+            if (nm instanceof Reveal) ((Reveal) nm).set(has, !(snap || !isShown()));
+            if (snap || !isShown()) { // out of sight, or put in place by onShown: no fade
+                pill.setAlpha(has ? 255 : 0);
+                t.animate().cancel();
+                t.setScaleX(has ? lift : 1);
+                t.setScaleY(has ? lift : 1);
+                return;
+            }
+            ObjectAnimator fade = ObjectAnimator.ofInt(pill, "alpha", pill.getAlpha(), has ? 255 : 0);
+            fade.setDuration(has ? 140 : 70);
+            fade.setStartDelay(has ? 60 : 0);
+            fade.start();
+            fading[0] = fade;
+            t.animate().scaleX(has ? lift : 1).scaleY(has ? lift : 1).setDuration(has ? 180 : 100).setInterpolator(ease).start();
+        });
+        return t;
+    }
+
+    View addIcon(String asset, int x, View.OnClickListener click) {
+        ImageView img = new ImageView(ctx);
+        img.setImageBitmap(bitmap("ui/" + asset + ".png"));
+        return addIconView(img, x, click);
+    }
+
+    View addIconView(View content, int x, View.OnClickListener click) {
+        FrameLayout b = focusTile(38, 1.1f);
+        b.setId(View.generateViewId());
+        b.addView(content, new FrameLayout.LayoutParams(px(40), px(40), Gravity.CENTER));
+        b.setOnClickListener(click);
+        base.addView(b, at(x, 56, 76, 76));
+        return b;
+    }
+
+    // Left of the first button and right of the last one (the night mode button comes and goes) stay in the row.
+    void fixTopFocus() {
+        if (moonBtn != null && homeTabs[0]!=null) { moonBtn.setNextFocusRightId(homeTabs[0].getId()); }
+        for (int i=0;i<homeTabs.length;i++) if (homeTabs[i]!=null) {
+            homeTabs[i].setNextFocusLeftId(i==0 && moonBtn!=null && moonBtn.getVisibility()==VISIBLE ? moonBtn.getId() : homeTabs[Math.max(0,i-1)].getId());
+            homeTabs[i].setNextFocusRightId(homeTabs[Math.min(3,i+1)].getId());
+        }
+    }
+    Bitmap logo(String name) {
+        Bitmap b = logoCache.get(name);
+        if (b == null) logoCache.put(name, b = bitmap("logos/" + name + ".png"));
+        return b;
+    }
+
+    // ---- Menus and the app drawer ----
+
+    interface Pick { void pick(int i); }
+
+    void appMenu(final View anchor, final String p, int where, final String folder) {
+        final List<String> items = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+        final int i = dock.indexOf(p);
+        if (where == DOCK) {
+            items.add(L.t("Remove from Home"));
+            actions.add(() -> removeFromDock(i));
+        } else if (where == FOLDER) {
+            items.add(L.t("Take out of folder"));
+            actions.add(() -> folders.takeOut(p, folder));
+        } else {
+            items.add(L.t(i >= 0 ? "Remove from Home" : "Add to Home"));
+            actions.add(() -> {
+                if (i >= 0) {
+                    dock.remove(p);
+                    saveDock();
+                    buildDock();
+                    showCaption(L.t("Removed from Home"));
+                    return;
+                }
+                folders.addToDockAndMove(p);
+            });
+        }
+        if (where != FOLDER) {
+            items.add(L.t("Create folder"));
+            actions.add(() -> folders.createFolder(p));
+        }
+        if (where != DOCK && !HdmiPorts.TILE.equals(p)) {
+            items.add(L.t("App info"));
+            actions.add(() -> start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + p))));
+        }
+        if (canUninstall(p)) {
+            items.add(L.t("Uninstall"));
+            actions.add(() -> uninstall(p));
+        }
+        items.add(L.t("Hide app"));
+        actions.add(() -> hideApp(p));
+        startWiggle(anchor);
+        menu(anchor, items.toArray(new String[0]), which -> actions.get(which).run());
+    }
+
+    // ---- Dock and folders ----
+
+    // Like the iPhone's home screen when you hold an icon: the tiles around it wiggle while its menu is open.
+    void startWiggle(View anchor) {
+        startWiggle(anchor, null);
+    }
+
+    void startWiggle(View anchor, View skip) {
+        stopWiggle();
+        if (!(anchor.getParent() instanceof ViewGroup)) return;
+        ViewGroup row = (ViewGroup) anchor.getParent();
+        java.util.Random random = new java.util.Random();
+        for (int i = 0; i < row.getChildCount(); i++) {
+            View tile = row.getChildAt(i);
+            if (tile == skip || !(tile instanceof FrameLayout)) continue; // headers like "Recently used" stay still
+            // The icon and the name wiggle, not the soft pill behind them: that's the tile's first child.
+            View target = tile instanceof FrameLayout && ((FrameLayout) tile).getChildCount() > 0 ? ((FrameLayout) tile).getChildAt(0) : tile;
+            ObjectAnimator a = ObjectAnimator.ofFloat(target, View.ROTATION, -2.0f, 2.0f);
+            a.setDuration(110 + random.nextInt(50));
+            a.setRepeatCount(ObjectAnimator.INFINITE);
+            a.setRepeatMode(ObjectAnimator.REVERSE);
+            a.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            a.setCurrentPlayTime(random.nextInt(110)); // so they don't all swing together
+            a.start();
+            wiggles.add(a);
+            wiggling.add(target);
+        }
+    }
+
+    void stopWiggle() {
+        for (ObjectAnimator a : wiggles) a.cancel();
+        for (View v : wiggling) v.setRotation(0);
+        wiggles.clear();
+        wiggling.clear();
+    }
+
+    void focusDock(int at) {
+        if (at >= 0 && at < dockRow.getChildCount()) dockRow.getChildAt(at).requestFocus();
+    }
+
+    boolean canUninstall(String p) {
+        return !p.equals(ctx.getPackageName()) && !p.equals(HomeService.AMAZON_HOME) && !isSystem(p);
+    }
+
+    // The standard Android dialog asks for the OK.
+    void uninstall(String p) {
+        if (!start(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + p)))) showCaption(L.t("Couldn't open that app"));
+    }
+
+    // Takes the app out of FireFrame's lists only. Its dock and folder places stay saved, so it comes back there.
+    void hideApp(String p) {
+        prefs.edit().putString("hidden_apps", CsvList.add(prefs.getString("hidden_apps", ""), p)).apply();
+        while (!layers.isEmpty()) closeLayer(); // the drawer or folder it was opened from
+        buildDock();
+        showCaption(L.t("App hidden"));
+    }
+
+    // The hidden apps, as the grid of them shows: the installed ones only.
+    Map<String, String> hiddenMap() {
+        Map<String, String> all = installedAll(), out = new LinkedHashMap<>();
+        String hidden = prefs.getString("hidden_apps", "");
+        for (Map.Entry<String, String> a : all.entrySet()) if (CsvList.has(hidden, a.getKey())) out.put(a.getKey(), a.getValue());
+        return out;
+    }
+
+    void openHidden(View anchor) {
+        Map<String, String> hidden = hiddenMap();
+        if (hidden.isEmpty()) { // checked before anything opens, so the toast shows over the settings
+            Toast.makeText(ctx, L.t("No hidden apps"), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        showGrid(L.t("Hidden apps"), L.t("Press OK on an app to show it again"), hidden, PICK, HIDDEN_TOKEN, anchor);
+    }
+
+    void removeFromDock(int i) {
+        if (i < 0 || i >= dock.size()) return;
+        dock.remove(i);
+        saveDock();
+        buildDock();
+        focusDock(Math.min(i, dock.size() - 1));
+    }
+
+    void openAdvancedSettings(final View anchor) {
+        settings.openSettingsPage("Advanced settings", SettingsPages.SETTINGS, anchor, false);
+    }
+
+    boolean start(Intent i) {
+        try {
+            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    boolean isInstalled(String p) {
+        if (HdmiPorts.TILE.equals(p)) return !Inputs.available(ctx).isEmpty();
+        try { pm.getPackageInfo(p, 0); return true; } catch (PackageManager.NameNotFoundException e) { return false; }
+    }
+
+    // A small glass menu by the anchor. Back closes it.
+    void menu(View anchor, String[] items, final Pick pick) {
+        FrameLayout layer = new FrameLayout(ctx);
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF0202024);
+        bg.setCornerRadius(px(30));
+        box.setBackground(bg);
+        box.setPadding(px(10), px(10), px(10), px(10));
+        View first = null;
+        for (int i = 0; i < items.length; i++) {
+            final int which = i;
+            FrameLayout row = focusTile(22, 1f);
+            TextView t = new TextView(ctx);
+            style(t, 28, medium);
+            t.setText(items[i]);
+            t.setSingleLine();
+            t.setMaxWidth(px(1500));
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            t.setPadding(px(28), px(18), px(48), px(18));
+            row.addView(t, new FrameLayout.LayoutParams(-2, -2));
+            row.setOnClickListener(v -> { closeLayer(); pick.pick(which); });
+            box.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            if (first == null) first = row;
+        }
+        box.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int[] loc = new int[2];
+        anchor.getLocationInWindow(loc);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2);
+        lp.leftMargin = Math.max(px(40), Math.min(loc[0], screenW - box.getMeasuredWidth() - px(40)));
+        int below = loc[1] + anchor.getHeight() + px(16);
+        lp.topMargin = below + box.getMeasuredHeight() < screenH - px(40)
+                ? below : Math.max(px(40), loc[1] - box.getMeasuredHeight() - px(16));
+        layer.addView(box, lp);
+        openLayer(layer, anchor, first);
+    }
+
+    void openDrawer(View anchor) {
+        FrameLayout layer = new FrameLayout(ctx);
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        TextView title = new TextView(ctx);
+        style(title, 48, semibold);
+        title.setText(showHiddenApps ? "Hidden apps" : showFavourites ? "Favourites" : "Apps");
+        layer.addView(title, at(140, 54, -2, -2));
+        View[] tabs = addNavigation(layer, 1);
+        TextView hint = new TextView(ctx);
+        style(hint, 28, medium);
+        hint.setTextColor(0xFFD0D6DF);
+        hint.setText("Hold OK or press Menu for app options");
+        layer.addView(hint, at(140, 122, -2, -2));
+        String[] filters = {"All apps", "Favourites", "Hidden apps"};
+        View[] filterViews = new View[filters.length];
+        int activeFilter = showHiddenApps ? 2 : showFavourites ? 1 : 0;
+        for (int i = 0; i < filters.length; i++) {
+            final int selected = i;
+            FrameLayout filter = focusTile(18, 1f);
+            weatherLabel(filter, (i == activeFilter ? "✓ " : "") + filters[i], 0, 0, 250, 62, 30, semibold,
+                    i == activeFilter ? 0xFFB7DCFF : WEATHER_PRIMARY, true);
+            filter.setOnClickListener(v -> {
+                showFavourites = selected == 1;
+                showHiddenApps = selected == 2;
+                drawerFilterFocus = selected;
+                closeLayer();
+                openDrawer(anchor);
+            });
+            layer.addView(filter, at(1020 + i * 255, 132, 250, 62));
+            filterViews[i] = filter;
+        }
+
+        linkControls(tabs[1], filterViews);
+        tabs[1].setNextFocusDownId(filterViews[activeFilter].getId());
+        ScrollView sv = new ScrollView(ctx);
+        sv.setVerticalScrollBarEnabled(true);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.setClipToPadding(false);
+        sv.setPadding(px(140), px(14), px(120), px(64));
+        LinearLayout sections = new LinearLayout(ctx);
+        sections.setOrientation(LinearLayout.VERTICAL);
+        sections.setClipChildren(false);
+        Map<String, String> apps = installedAll();
+        Map<String, Map<String, String>> groups = new LinkedHashMap<>();
+        for (String section : new String[] {"Streaming & entertainment", "Utilities", "Other apps"})
+            groups.put(section, new LinkedHashMap<>());
+        for (Map.Entry<String, String> app : apps.entrySet()) {
+            String p = app.getKey();
+            if (hiddenApps().contains(p) != showHiddenApps || (showFavourites && !dock.contains(p))) continue;
+            String group = LOGOS.containsKey(p) || STREAMING_PACKAGES.contains(p) ? "Streaming & entertainment"
+                    : UTILITY_PACKAGES.contains(p) || !isSystem(p) ? "Utilities" : "Other apps";
+            groups.get(group).put(p, app.getValue());
+        }
+        View first = null;
+        for (Map.Entry<String, Map<String, String>> group : groups.entrySet()) {
+            if (group.getValue().isEmpty()) continue;
+            TextView heading = new TextView(ctx);
+            style(heading, 36, semibold);
+            heading.setText(group.getKey());
+            heading.setTextColor(0xFFE0E7F0);
+            LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, -2);
+            headingParams.topMargin = px(24);
+            headingParams.bottomMargin = px(10);
+            sections.addView(heading, headingParams);
+            boolean firstGroup = first == null;
+            GridLayout grid = new GridLayout(ctx);
+            grid.setClipChildren(false);
+            grid.setColumnCount(5);
+            for (Map.Entry<String, String> app : group.getValue().entrySet()) {
+                View t = tile(app.getKey(), app.getValue(), 320, 202, false);
+                if (firstGroup && grid.getChildCount() < 5) t.setNextFocusUpId(filterViews[activeFilter].getId());
+                View.OnFocusChangeListener originalFocus = t.getOnFocusChangeListener();
+                t.setOnFocusChangeListener((v, focused) -> {
+                    if (originalFocus != null) originalFocus.onFocusChange(v, focused);
+                    if (focused) {
+                        drawerFocusPackage = app.getKey();
+                        hint.setText(showHiddenApps ? "Hold OK · Show app" : dock.contains(app.getKey())
+                                ? "Hold OK · Remove from favourites" : "Hold OK · Add to favourites");
+                    } else {
+                        hint.setText("Hold OK or press Menu for app options");
+                    }
+                    v.setSelected(focused);
+                });
+                if (dock.contains(app.getKey()) && !showHiddenApps) {
+                    TextView star = weatherLabel((FrameLayout)t, "★", 263, 6, 48, 48, 34, semibold, 0xFFFFD278, true);
+                    t.setContentDescription(app.getValue() + ", favourite");
+                }
+                if (app.getKey().equals(drawerFocusPackage)) first = t;
+                GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+                lp.width = px(320);
+                lp.height = px(202);
+                lp.setMargins(px(4), px(4), px(4), px(4));
+                grid.addView(t, lp);
+                if (first == null) first = t;
+            }
+            sections.addView(grid);
+        }
+        if (first == null) {
+            TextView empty = new TextView(ctx);
+            style(empty, 30, medium);
+            empty.setText(showHiddenApps ? "No hidden apps" : showFavourites ? "No favourite apps" : "No apps available");
+            sections.addView(empty);
+            first = filterViews[activeFilter];
+        }
+        sv.addView(sections);
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(-1, -1);
+        slp.topMargin = px(210);
+        layer.addView(sv, slp);
+        if (drawerFilterFocus >= 0) first = filterViews[drawerFilterFocus];
+        drawerFilterFocus = -1;
+        openLayer(layer, anchor, first);
+    }
+
+    View gridTile(GridLayout grid, String p, String label, int where, String folder) {
+        return gridTile(grid, p, label, where, folder, false);
+    }
+
+    View gridTile(GridLayout grid, String p, String label, int where, String folder, boolean forceMonochrome) {
+        View t = tile(p, label, 270, 196, where, folder, forceMonochrome);
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+        lp.width = px(270);
+        lp.height = px(196);
+        lp.setMargins(px(5), px(5), px(5), px(5));
+        grid.addView(t, lp);
+        return t;
+    }
+
+    // A line of small text across the whole grid, to name a group of apps.
+    void gridHeader(GridLayout grid, String text) {
+        TextView h = new TextView(ctx);
+        style(h, 24, medium);
+        h.setAlpha(0.6f);
+        h.setText(text);
+        h.setPadding(px(10), px(14), 0, px(4));
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 6));
+        lp.width = px(1650);
+        grid.addView(h, lp);
+    }
+
+    // A full screen grid of apps: the app drawer, or the inside of a folder.
+    void showGrid(String titleText, String hintText, Map<String, String> apps, int where, String folder, View anchor) {
+        showGrid(titleText, hintText, apps, where, folder, anchor, false);
+    }
+
+    void showIconProcessingPreview(View anchor) {
+        Map<String, String> apps = installed();
+        apps.remove(HdmiPorts.TILE); // FireFrame draws this icon itself
+        showGrid(L.t("Icon processing preview"),
+                L.t("Hold OK or press Menu to switch between white and default icons."),
+                apps, DRAWER, null, anchor, true);
+    }
+
+    void iconPreviewMenu(View anchor, String packageName, String label) {
+        boolean overridden = appUsesDefaultIcon(packageName);
+        String action = overridden ? "Use White (Beta) for this app" : "Revert to default app icon";
+        menu(anchor, new String[] {L.t(action)}, which -> {
+            setAppDefaultIcon(packageName, !overridden);
+            // Update both copies if the app is also in Recents. Keep the same scroll position and focus.
+            GridLayout grid = (GridLayout) anchor.getParent();
+            for (int i = 0; i < grid.getChildCount(); i++) {
+                View old = grid.getChildAt(i);
+                if (!packageName.equals(old.getTag())) continue;
+                View updated = tile(packageName, label, 270, 196, DRAWER, null, true);
+                grid.removeViewAt(i);
+                grid.addView(updated, i, old.getLayoutParams());
+                if (old == anchor) updated.requestFocus();
+            }
+        });
+    }
+
+    void showGrid(String titleText, String hintText, Map<String, String> apps, int where, String folder, View anchor, boolean forceMonochrome) {
+        FrameLayout layer = new FrameLayout(ctx);
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        TextView title = new TextView(ctx);
+        style(title, 48, semibold);
+        title.setText(titleText);
+        layer.addView(title, at(140, 64, -2, -2));
+        TextView hint = new TextView(ctx);
+        style(hint, 24, medium);
+        hint.setAlpha(0.6f);
+        hint.setText(hintText);
+        layer.addView(hint, at(140, 136, -2, -2));
+
+        ScrollView sv = new ScrollView(ctx);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.setClipToPadding(false);
+        sv.setPadding(px(110), px(20), px(110), px(80));
+        GridLayout grid = new GridLayout(ctx);
+        grid.setClipChildren(false);
+        grid.setColumnCount(6);
+        View first = null;
+        List<String> recent = new ArrayList<>();
+        if (where == DRAWER && "on".equals(prefs.getString("recent", "on"))) {
+            for (String r : prefs.getString("recent_apps", "").split(",")) if (apps.containsKey(r) && recent.size() < 6) recent.add(r);
+        }
+        if (!recent.isEmpty()) gridHeader(grid, L.t("Recently used"));
+        for (String r : recent) {
+            View t = gridTile(grid, r, apps.get(r), where, folder, forceMonochrome);
+            if (first == null) first = t;
+        }
+        if (!recent.isEmpty()) gridHeader(grid, L.t("All apps"));
+        for (Map.Entry<String, String> a : apps.entrySet()) {
+            View t = gridTile(grid, a.getKey(), a.getValue(), where, folder, forceMonochrome);
+            if (first == null) first = t;
+        }
+        if (where == FOLDER) { // the way to put more apps in
+            View add = plusTile();
+            add.setOnClickListener(v -> folders.openPicker(folder, v));
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.width = px(270);
+            lp.height = px(196);
+            lp.setMargins(px(5), px(5), px(5), px(5));
+            grid.addView(add, lp);
+            if (first == null) first = add;
+        }
+        sv.addView(grid);
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(-1, -1);
+        slp.topMargin = px(190);
+        layer.addView(sv, slp);
+        openLayer(layer, anchor, first);
+    }
+
+    // Layers stack over the home screen; only the top one can take focus.
+    void openLayer(ViewGroup layer, View returnFocus, View focus) {
+        layer.setTag(returnFocus);
+        layer.setClickable(true);
+        top().setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        layers.add(layer);
+        root.addView(layer, new FrameLayout.LayoutParams(-1, -1));
+        nightScrim.bringToFront();
+        layer.setAlpha(0);
+        layer.animate().alpha(1).setDuration(140).start();
+        if (focus != null) focus.requestFocus();
+    }
+
+    void closeLayer() {
+        stopWiggle();
+        ViewGroup layer = layers.remove(layers.size() - 1);
+        if (layer == hud.hudLayer) { // the quick menu was closed (Back, or Home): Amazon's menu under it goes too
+            hud.hudLayer = null;
+            if (ctx instanceof HomeService) HomeService.hudClosed(-1);
+        }
+        root.removeView(layer);
+        top().setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        View back = (View) layer.getTag();
+        if (back != null && !back.isAttachedToWindow() && back.getTag() instanceof String) back = top().findViewWithTag(back.getTag());
+        if (back != null && back.isAttachedToWindow() && back.isShown()) back.requestFocus();
+        else if (layers.isEmpty() && dockRow.getChildCount() > 0) dockRow.getChildAt(0).requestFocus();
+        if (layers.isEmpty()) { // the settings are closed: the update rows start again from the version
+            settings.pageRedraws.clear();
+            settings.checkStatus = settings.installStatus = null;
+        }
+        if (layers.isEmpty() && appsChanged) buildDock();
+        if (layers.isEmpty() && (ctx instanceof HomeService || ctx instanceof HomeWatcher)) HomeService.menusClosed();
+    }
+
+    ViewGroup top() {
+        return layers.isEmpty() ? base : layers.get(layers.size() - 1);
     }
 
     private View[] addNavigation(FrameLayout parent, int active) {
@@ -340,9 +1609,11 @@ public class HomeScreen extends FrameLayout {
     }
 
     private void buildWeatherWidget() {
-        FrameLayout surface = new GlassView(ctx, 28, 0xD017202A);
+        FrameLayout surface = new GlassView(this, 28, 0xD017202A);
+        weatherSurface = surface;
         base.addView(surface, at(112, 218, 640, 320));
         FrameLayout card = focusTile(28, 1.01f);
+        weatherCard = card;
         base.addView(card, at(112, 218, 640, 320));
         card.setOnClickListener(v -> openForecast(v));
         card.setContentDescription("Weather forecast");
@@ -373,7 +1644,7 @@ public class HomeScreen extends FrameLayout {
 
     private void openForecast(View anchor) {
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         weatherLabel(layer, WeatherLocation.load(ctx).description(), 140, 65, 1500, 65, 44, semibold, WEATHER_PRIMARY, false);
         LocalWeather.Reading reading = weatherReading;
         if (reading == null) {
@@ -389,7 +1660,7 @@ public class HomeScreen extends FrameLayout {
         for (int i=0; reading != null && i<reading.forecast.size(); i++) {
             LocalWeather.Day day = reading.forecast.get(i);
             int x = 140 + i * 236;
-            FrameLayout panel = new GlassView(ctx, 24, 0xD017202A);
+            FrameLayout panel = new GlassView(this, 24, 0xD017202A);
             layer.addView(panel, at(x, 265, 224, 370));
             int color = day.holiday != null || day.weekday == Calendar.SUNDAY ? WEATHER_HOLIDAY
                     : day.weekday == Calendar.SATURDAY ? WEATHER_SATURDAY : WEATHER_PRIMARY;
@@ -408,7 +1679,7 @@ public class HomeScreen extends FrameLayout {
     }
 
     private void buildSportsWidget() {
-        sportsGlass = new GlassView(ctx, 28, 0xD017202A);
+        sportsGlass = new GlassView(this, 28, 0xD017202A);
         base.addView(sportsGlass, at(948, 218, 860, 212));
         sportsCard = new FrameLayout(ctx);
         base.addView(sportsCard, at(948, 218, 860, 212));
@@ -478,7 +1749,7 @@ public class HomeScreen extends FrameLayout {
     private void openSportsDrawer(View anchor) {
         watchableSportsOnly = true;
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         TextView title = new TextView(ctx);
         style(title, 48, semibold);
         title.setText("Sports");
@@ -615,7 +1886,7 @@ public class HomeScreen extends FrameLayout {
 
     private void openSportsSources(View anchor) {
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         weatherLabel(layer, "Schedule sources", 140, 55, 1640, 70, 48, semibold, WEATHER_PRIMARY, false);
         weatherLabel(layer, "Fixtures · OpenLigaDB (ODbL), ESPN, TheSportsDB", 140, 160, 1640, 70, 34, medium, WEATHER_PRIMARY, false);
         weatherLabel(layer, "Broadcast listings · ARD, FotMob, Varzesh3 (daily)", 140, 240, 1640, 70, 34, medium, WEATHER_PRIMARY, false);
@@ -907,7 +2178,7 @@ public class HomeScreen extends FrameLayout {
 
     private void openViewingOptions(View anchor, SportsFeed.Event event) {
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         TextView title = new TextView(ctx);
         style(title, 46, semibold);
         title.setSingleLine(true);
@@ -991,7 +2262,7 @@ public class HomeScreen extends FrameLayout {
 
     private void openStreamingPreferences(View anchor) {
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         weatherLabel(layer, "Streaming preferences", 140, 50, 1640, 60, 40, semibold, WEATHER_PRIMARY, false);
         weatherLabel(layer, "Select your available services", 140, 115, 1640, 48, 30, medium, 0xFFD0D6DF, false);
         ScrollView scroll = new ScrollView(ctx);
@@ -1034,7 +2305,7 @@ public class HomeScreen extends FrameLayout {
         options.add(SportsFeed.spoilerFree(ctx) ? "✓ Hide scores (spoiler-free)" : "○ Hide scores (spoiler-free)");
         for (int i = 0; i < SportsFeed.KEYS.length; i++) options.add((SportsFeed.enabled(ctx, SportsFeed.KEYS[i]) ? "✓ " : "○ ") + SportsFeed.LABELS[i]);
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         TextView title = new TextView(ctx);
         style(title, 48, semibold);
         title.setText("Sports preferences");
@@ -1164,120 +2435,6 @@ public class HomeScreen extends FrameLayout {
         }
     }
 
-    @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        IntentFilter f = new IntentFilter();
-        f.addAction(Intent.ACTION_PACKAGE_ADDED);
-        f.addAction(Intent.ACTION_PACKAGE_REMOVED);
-        f.addAction(Intent.ACTION_PACKAGE_CHANGED);
-        f.addDataScheme("package");
-        ctx.registerReceiver(packagesChanged, f);
-        IntentFilter time = new IntentFilter(Intent.ACTION_TIME_CHANGED); // the TV syncs its clock after boot
-        time.addAction(Intent.ACTION_TIMEZONE_CHANGED);
-        ctx.registerReceiver(timeChanged, time);
-        tick.run();
-    }
-
-    @Override
-    protected void onDetachedFromWindow() {
-        ctx.unregisterReceiver(packagesChanged);
-        ctx.unregisterReceiver(timeChanged);
-        removeCallbacks(tick);
-        super.onDetachedFromWindow();
-    }
-
-    // fireframe.sh wallpaper starts the app with --es wallpaper custom (or a bundled name), and
-    // --es from <photo in /data/local/tmp>: since Android 11 adb can't write into the app's folder.
-    void applyExtras(Intent intent) {
-        String w = intent == null ? null : intent.getStringExtra("wallpaper");
-        String from = intent == null ? null : intent.getStringExtra("from");
-        if (from != null && customWallpaper() != null) {
-            try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(customWallpaper())) {
-                byte[] buf = new byte[65536];
-                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
-            } catch (Exception e) {
-                return;
-            }
-        }
-        if (w == null || !choices().contains(w)) return;
-        if (CUSTOM.equals(w)) { cachedKey = null; photoVersion++; } // a new photo under the same name
-        prefs.edit().putString("wallpaper", w).apply();
-    }
-
-    // Called whenever this screen comes to the front: catch up on changes made by the other copy
-    // (the app or the overlay) or by installs and uninstalls. reset: Home was pressed, so close any
-    // menus and go back to the dock.
-    void onShown(boolean reset) {
-        tick.run();
-        if (reset) while (!layers.isEmpty()) closeLayer();
-        if (!wallpaperKey().equals(shownWallpaper) || seenPhotoVersion != photoVersion) showWallpaper(wallpaperKey());
-        if ((appsChanged || seenDockVersion != dockVersion) && layers.isEmpty()) buildDock();
-        if (!layers.isEmpty() || dockRow.getChildCount() == 0) return;
-        View f = findFocus();
-        // Both copies keep focus on the same dock app, so swapping one for the other can't be seen.
-        if (reset || f == null || f.getParent() == dockRow) dockRow.getChildAt(Math.min(lastDock, dockRow.getChildCount() - 1)).requestFocus();
-    }
-
-    String wallpaperKey() {
-        List<String> c = choices();
-        String w = prefs.getString("wallpaper", c.get(0));
-        return c.contains(w) ? w : c.get(0);
-    }
-
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent e) {
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (e.getAction() == KeyEvent.ACTION_UP && !layers.isEmpty()) closeLayer();
-            return true; // home screen: nothing behind it
-        }
-        return super.dispatchKeyEvent(e);
-    }
-
-    // ---- Apps ----
-
-    // Every app that can be opened, by name.
-    Map<String, String> installed() {
-        final Map<String, String> labels = new HashMap<>();
-        for (String cat : new String[] {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
-            for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(cat), 0)) {
-                String p = r.activityInfo.packageName;
-                if (!p.equals(ctx.getPackageName()) && !HIDDEN.contains(p) && !labels.containsKey(p))
-                    labels.put(p, r.activityInfo.applicationInfo.loadLabel(pm).toString());
-            }
-        }
-        if (labels.containsKey(AERIAL)) {
-            labels.put(AERIAL, "Nature screensaver");
-            labels.remove(AERIAL_RESUME);
-        } else if (labels.containsKey(AERIAL_RESUME)) {
-            labels.put(AERIAL_RESUME, "Nature screensaver");
-        }
-        List<String> names = new ArrayList<>(labels.keySet());
-        Collections.sort(names, (a, b) -> labels.get(a).compareToIgnoreCase(labels.get(b)));
-        Map<String, String> sorted = new LinkedHashMap<>();
-        for (String p : names) sorted.put(p, labels.get(p));
-        return sorted;
-    }
-
-    List<String> dockApps(Map<String, String> apps) {
-        List<String> out = new ArrayList<>();
-        String saved = prefs.getString("dock", null);
-        if (saved != null) {
-            for (String p : saved.split(",")) {
-                if (p.equals(MIRROR) ? mirrorAvailable() : apps.containsKey(p) && !hiddenApps().contains(p)) {
-                    if (!out.contains(p)) out.add(p);
-                }
-            }
-        } else {
-            for (String p : DEFAULT_DOCK) if (apps.containsKey(p) && !out.contains(p) && !hiddenApps().contains(p)) out.add(p);
-            for (String p : apps.keySet()) {
-                if (out.size() >= 6) break;
-                if (!out.contains(p) && !isSystem(p) && !hiddenApps().contains(p)) out.add(p);
-            }
-        }
-        if (mirrorAvailable() && !out.contains(MIRROR)) out.add(MIRROR);
-        return out;
-    }
 
     private void sortDockByUsage() {
         android.app.usage.UsageStatsManager manager = (android.app.usage.UsageStatsManager)
@@ -1296,16 +2453,20 @@ public class HomeScreen extends FrameLayout {
         showCaption("Home sorted by recent usage");
     }
 
+
     Set<String> hiddenApps() {
-        return prefs.getStringSet("hiddenApps", Collections.emptySet());
+        return new HashSet<>(Arrays.asList(prefs.getString("hidden_apps", "").split(",")));
     }
+
 
     void setHidden(String p, boolean hidden) {
         Set<String> updated = new HashSet<>(hiddenApps());
         if (hidden) updated.add(p); else updated.remove(p);
-        prefs.edit().putStringSet("hiddenApps", updated).apply();
+        updated.remove("");
+        prefs.edit().putString("hidden_apps", TextUtils.join(",", updated)).apply();
         dockVersion++;
     }
+
 
     boolean mirrorAvailable() {
         try {
@@ -1317,47 +2478,13 @@ public class HomeScreen extends FrameLayout {
         }
     }
 
+
     void openMirror() {
         HomeService.pause(false);
         Intent mirror = new Intent().setClassName(MIRROR, MIRROR + ".DisplayMirroringSinkActivity");
         if (!start(mirror)) showCaption("Screen mirroring is unavailable");
     }
 
-    boolean isSystem(String p) {
-        try {
-            return (pm.getApplicationInfo(p, 0).flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-        } catch (PackageManager.NameNotFoundException e) {
-            return true;
-        }
-    }
-
-    void saveDock() {
-        prefs.edit().putString("dock", TextUtils.join(",", dock)).apply();
-        dockVersion++;
-    }
-
-    void buildDock() {
-        appsChanged = false;
-        seenDockVersion = dockVersion;
-        Map<String, String> apps = installed();
-        View focused = findFocus();
-        int keep = focused != null && focused.getParent() == dockRow ? dockRow.indexOfChild(focused) : 0;
-        dock = dockApps(apps);
-        dockRow.removeAllViews();
-        for (String p : dock) addDockTile(p.equals(MIRROR) ? mirrorTile() : tile(p, apps.get(p), 228, 216, true));
-        if (dock.isEmpty()) {
-            View add = textTile("Add apps", 228, 216);
-            add.setOnClickListener(this::openDrawer);
-            addDockTile(add);
-        }
-        if (layers.isEmpty()) dockRow.getChildAt(Math.min(keep, dockRow.getChildCount() - 1)).requestFocus();
-    }
-
-    void addDockTile(View tile) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(228), px(216));
-        lp.setMargins(px(6), 0, px(6), 0);
-        dockRow.addView(tile, lp);
-    }
 
     private void styleDockSurface(View view) {
         GradientDrawable surface = new GradientDrawable();
@@ -1366,7 +2493,10 @@ public class HomeScreen extends FrameLayout {
         view.setBackground(surface);
     }
 
-    View mirrorTile() {
+
+    View mirrorTile() { return mirrorTile(true); }
+
+    View mirrorTile(boolean inDock) {
         FrameLayout t = focusTile(26, 1.025f);
         LinearLayout col = new LinearLayout(ctx);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1386,157 +2516,20 @@ public class HomeScreen extends FrameLayout {
         FrameLayout.LayoutParams surfaceParams = new FrameLayout.LayoutParams(-1, -1);
         surfaceParams.setMargins(px(4), px(4), px(4), px(4));
         t.addView(col, surfaceParams);
+        if (inDock && look.labelsOnFocus()) t.setTag(new Reveal(name,icon));
+        else if (inDock && look.labelsNever()) { name.setVisibility(GONE); icon.setScaleX(HIDDEN_LABEL_SCALE); icon.setScaleY(HIDDEN_LABEL_SCALE); }
+        else if (!inDock && "off".equals(prefs.getString("drawer_labels","on"))) name.setVisibility(GONE);
         t.setContentDescription("Screen mirroring");
         t.setOnClickListener(v -> openMirror());
-        t.setOnLongClickListener(v -> { appMenu(v, MIRROR, true); return true; });
+        t.setOnLongClickListener(v -> { appMenu(v, MIRROR, inDock); return true; });
         t.setOnKeyListener((v, key, e) -> {
             if (key != KeyEvent.KEYCODE_MENU) return false;
-            if (e.getAction() == KeyEvent.ACTION_UP) appMenu(v, MIRROR, true);
+            if (e.getAction() == KeyEvent.ACTION_UP) appMenu(v, MIRROR, inDock);
             return true;
         });
         return t;
     }
 
-    void launch(final String p, String label) {
-        // The Appstore's screens are Amazon's launcher on Fire OS 7: leave them alone until Home.
-        if (p.equals(HomeService.APPSTORE)) {
-            HomeService.pause(false);
-            startApp(p);
-            return;
-        }
-        // On the overlay, in the 5 seconds after Home, only Amazon's launcher can open apps right away.
-        if (ctx instanceof HomeService) ((HomeService) ctx).launchThroughAmazon(label, () -> startApp(p), 0);
-        else startApp(p);
-    }
-
-    void startApp(String p) {
-        Intent i = pm.getLeanbackLaunchIntentForPackage(p);
-        if (i == null) i = pm.getLaunchIntentForPackage(p);
-        try {
-            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        } catch (Exception e) {
-            showCaption("Couldn't open that app");
-        }
-    }
-
-    // ---- Tiles ----
-
-    View tile(final String p, String label, int w, int h, final boolean inDock) {
-        FrameLayout t = focusTile(26, 1.025f);
-        LinearLayout col = new LinearLayout(ctx);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER);
-        ImageView icon = new ImageView(ctx);
-        styleDockSurface(col);
-        String logo = LOGOS.get(p);
-        boolean color = prefs.getBoolean("brandColors", true);
-        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        if (logo != null) {
-            icon.setImageBitmap(logo(logo));
-            if (color) {
-                if (logo.equals("netflix")) icon.setColorFilter(0xFFE50914);
-                else if (logo.equals("youtube")) icon.setColorFilter(0xFFFF3434);
-                else if (logo.equals("primevideo")) icon.setColorFilter(0xFF66C9F5);
-                else if (logo.equals("spotify")) icon.setColorFilter(0xFF1ED760);
-            }
-        } else {
-            try { icon.setImageDrawable(pm.getApplicationIcon(p)); } catch (PackageManager.NameNotFoundException ignored) {}
-            if (!color) {
-                ColorMatrix grey = new ColorMatrix();
-                grey.setSaturation(0);
-                icon.setColorFilter(new ColorMatrixColorFilter(grey));
-            }
-            rounded(icon, 18);
-        }
-        col.addView(icon, new LinearLayout.LayoutParams(px(logo != null ? 142 : 104), px(inDock ? 96 : 98)));
-        TextView name = new TextView(ctx);
-        style(name, inDock ? 30 : 32, medium);
-        name.setMaxLines(2);
-        name.setText(label);
-        name.setGravity(Gravity.CENTER);
-        name.setMaxWidth(px(w - 18));
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-2, -2);
-        nlp.topMargin = px(15);
-        col.addView(name, nlp);
-        FrameLayout.LayoutParams surfaceParams = new FrameLayout.LayoutParams(-1, -1);
-        surfaceParams.setMargins(px(6), px(6), px(6), px(6));
-        t.addView(col, surfaceParams);
-        t.setContentDescription(label);
-
-        t.setOnClickListener(v -> {
-            if (p.equals(AERIAL) || p.equals(AERIAL_RESUME)) openScreensaver(v);
-            else launch(p, label);
-        });
-        t.setOnLongClickListener(v -> { appMenu(v, p, inDock); return true; });
-        t.setOnKeyListener((v, k, e) -> {
-            if (k != KeyEvent.KEYCODE_MENU) return false;
-            if (e.getAction() == KeyEvent.ACTION_UP) appMenu(v, p, inDock);
-            return true;
-        });
-        return t;
-    }
-
-    View textTile(String text, int w, int h) {
-        FrameLayout t = focusTile(32, 1.04f);
-        TextView label = new TextView(ctx);
-        style(label, 32, medium);
-        label.setText(text);
-        label.setGravity(Gravity.CENTER);
-        t.addView(label, new FrameLayout.LayoutParams(-1, -1));
-        return t;
-    }
-
-    // A focusable tile: a soft glass pill fades in behind it and it lifts slightly when focused.
-    FrameLayout focusTile(int radius, final float lift) {
-        final FrameLayout t = new FrameLayout(ctx);
-        t.setFocusable(true);
-        t.setFocusableInTouchMode(true); // TVs have no touch; this just lets focus land after adb or a reboot
-        t.setClickable(true);
-        // The pill is the tile's background, so it never changes the tile's size.
-        final GradientDrawable pill = new GradientDrawable();
-        pill.setColor(0x48FFFFFF);
-        pill.setStroke(px(5), 0xFFF0F5FF);
-        pill.setCornerRadius(px(radius));
-        pill.setAlpha(0);
-        t.setBackground(pill);
-        t.setOnFocusChangeListener((v, has) -> {
-            if (has && t.getParent() == dockRow) lastDock = dockRow.indexOfChild(t);
-            pill.setAlpha(has ? 255 : 0);
-            t.animate().scaleX(has ? lift : 1).scaleY(has ? lift : 1).setDuration(180).setInterpolator(ease).start();
-        });
-        return t;
-    }
-
-    View addIcon(String asset, String label, int x, View.OnClickListener click) {
-        FrameLayout b = focusTile(22, 1.025f);
-        b.setId(View.generateViewId());
-        ImageView img = new ImageView(ctx);
-        img.setImageBitmap(bitmap("ui/" + asset + ".png"));
-        FrameLayout.LayoutParams icon = new FrameLayout.LayoutParams(px(36), px(36), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        icon.topMargin = px(12);
-        b.addView(img, icon);
-        TextView text = new TextView(ctx);
-        style(text, 20, medium);
-        text.setText(label);
-        text.setGravity(Gravity.CENTER);
-        FrameLayout.LayoutParams labelParams = new FrameLayout.LayoutParams(-1, px(30), Gravity.BOTTOM);
-        labelParams.bottomMargin = px(6);
-        b.addView(text, labelParams);
-        b.setContentDescription(label);
-        b.setOnClickListener(click);
-        base.addView(b, at(x, 58, 132, 90));
-        return b;
-    }
-
-    Bitmap logo(String name) {
-        Bitmap b = logoCache.get(name);
-        if (b == null) logoCache.put(name, b = bitmap("logos/" + name + ".png"));
-        return b;
-    }
-
-    // ---- Menus and the app drawer ----
-
-    interface Pick { void pick(int i); }
 
     void appMenu(View anchor, final String p, boolean inDock) {
         final int i = dock.indexOf(p);
@@ -1582,9 +2575,10 @@ public class HomeScreen extends FrameLayout {
         }
     }
 
+
     void openSettingsMenu(View anchor) {
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         weatherLabel(layer, "Settings", 140, 55, 700, 68, 48, semibold, WEATHER_PRIMARY, false);
         View[] tabs = addNavigation(layer, 3);
         LinearLayout left = new LinearLayout(ctx);
@@ -1600,9 +2594,9 @@ public class HomeScreen extends FrameLayout {
         first.setNextFocusUpId(tabs[3].getId());
         tabs[3].setNextFocusDownId(first.getId());
         settingsRow(left, "Sort apps by usage", "›", v -> { closeLayer(); sortDockByUsage(); });
-        settingsRow(left, "App icon colours", prefs.getBoolean("brandColors", true) ? "Colour" : "Mono", v -> {
-            boolean enabled = !prefs.getBoolean("brandColors", true);
-            prefs.edit().putBoolean("brandColors", enabled).apply();
+        settingsRow(left, "App icon colours", colorIcons() ? "Colour" : "Mono", v -> {
+            boolean enabled = !colorIcons();
+            prefs.edit().putBoolean("brandColors", enabled).putString("icons", enabled ? "color" : "white").apply();
             ((TextView)((FrameLayout)v).getChildAt(2)).setText(enabled ? "Colour" : "Mono");
             dockVersion++;
             buildDock();
@@ -1621,6 +2615,7 @@ public class HomeScreen extends FrameLayout {
         settingsRow(right, "Streaming services", "›", this::openStreamingPreferences);
         settingsRow(right, "Open streaming apps", "›", v -> openViewingOptions(v, null));
         settingsRow(right, "Maintenance & backups", "›", v -> start(new Intent(ctx, MaintenanceActivity.class)));
+        settingsRow(left, "Advanced settings", "›", this::openAdvancedSettings);
         settingsHeading(right, "Device");
         settingsRow(right, isInstalled(HomeService.AMAZON_HOME) ? "Fire TV settings" : "TV settings", "›", v -> {
             HomeService.pause(true);
@@ -1644,6 +2639,7 @@ public class HomeScreen extends FrameLayout {
         openLayer(layer, anchor, first);
     }
 
+
     private void settingsHeading(LinearLayout list, String title) {
         TextView heading = new TextView(ctx);
         style(heading, 36, semibold);
@@ -1653,6 +2649,7 @@ public class HomeScreen extends FrameLayout {
         heading.setPadding(px(12), 0, 0, 0);
         list.addView(heading, new LinearLayout.LayoutParams(-1, px(66)));
     }
+
 
     private FrameLayout settingsRow(LinearLayout list, String title, String value, View.OnClickListener action) {
         FrameLayout row = focusTile(22, 1f);
@@ -1667,6 +2664,7 @@ public class HomeScreen extends FrameLayout {
         return row;
     }
 
+
     private String screensaverPackage() {
         String component = Settings.Secure.getString(ctx.getContentResolver(), "screensaver_components");
         if (component != null && component.startsWith(AERIAL_RESUME + "/") && isInstalled(AERIAL_RESUME))
@@ -1675,9 +2673,10 @@ public class HomeScreen extends FrameLayout {
         return isInstalled(AERIAL_RESUME) ? AERIAL_RESUME : null;
     }
 
+
     private void openScreensaver(View anchor) {
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         weatherLabel(layer, "Nature screensaver", 140, 55, 1640, 70, 48, semibold, WEATHER_PRIMARY, false);
         String pkg = screensaverPackage();
         boolean enabled = Settings.Secure.getInt(ctx.getContentResolver(), "screensaver_enabled", 0) == 1;
@@ -1698,228 +2697,17 @@ public class HomeScreen extends FrameLayout {
         openLayer(layer, anchor, preview);
     }
 
+
     private void startScreensaver(String pkg, boolean preview) {
         HomeService.pause(false);
         String activity = AERIAL + (preview ? ".ui.screensaver.TestActivity" : ".ui.MainActivity");
         if (!start(new Intent().setClassName(pkg, activity))) showCaption("Couldn't open the screensaver");
     }
 
-    boolean start(Intent i) {
-        try {
-            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    boolean isInstalled(String p) {
-        try { pm.getPackageInfo(p, 0); return true; } catch (PackageManager.NameNotFoundException e) { return false; }
-    }
-
-    // A small glass menu by the anchor. Back closes it.
-    void menu(View anchor, String[] items, final Pick pick) {
-        FrameLayout layer = new FrameLayout(ctx);
-        LinearLayout box = new LinearLayout(ctx);
-        box.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF202934);
-        bg.setCornerRadius(px(30));
-        box.setBackground(bg);
-        box.setPadding(px(10), px(10), px(10), px(10));
-        View first = null;
-        for (int i = 0; i < items.length; i++) {
-            final int which = i;
-            FrameLayout row = focusTile(22, 1f);
-            TextView t = new TextView(ctx);
-            style(t, 28, medium);
-            t.setText(items[i]);
-            t.setPadding(px(28), px(18), px(48), px(18));
-            row.addView(t, new FrameLayout.LayoutParams(-2, -2));
-            row.setOnClickListener(v -> { closeLayer(); pick.pick(which); });
-            box.addView(row, new LinearLayout.LayoutParams(-1, -2));
-            if (first == null) first = row;
-        }
-        box.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-        int[] loc = new int[2];
-        anchor.getLocationInWindow(loc);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2);
-        lp.leftMargin = Math.max(px(40), Math.min(loc[0], screenW - box.getMeasuredWidth() - px(40)));
-        int below = loc[1] + anchor.getHeight() + px(16);
-        lp.topMargin = below + box.getMeasuredHeight() < screenH - px(40) ? below : loc[1] - box.getMeasuredHeight() - px(16);
-        layer.addView(box, lp);
-        openLayer(layer, anchor, first);
-    }
-
-    void openDrawer(View anchor) {
-        FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
-        TextView title = new TextView(ctx);
-        style(title, 48, semibold);
-        title.setText(showHiddenApps ? "Hidden apps" : showFavourites ? "Favourites" : "Apps");
-        layer.addView(title, at(140, 54, -2, -2));
-        View[] tabs = addNavigation(layer, 1);
-        TextView hint = new TextView(ctx);
-        style(hint, 28, medium);
-        hint.setTextColor(0xFFD0D6DF);
-        hint.setText("Hold OK or press Menu for app options");
-        layer.addView(hint, at(140, 122, -2, -2));
-        String[] filters = {"All apps", "Favourites", "Hidden apps"};
-        View[] filterViews = new View[filters.length];
-        int activeFilter = showHiddenApps ? 2 : showFavourites ? 1 : 0;
-        for (int i = 0; i < filters.length; i++) {
-            final int selected = i;
-            FrameLayout filter = focusTile(18, 1f);
-            weatherLabel(filter, (i == activeFilter ? "✓ " : "") + filters[i], 0, 0, 250, 62, 30, semibold,
-                    i == activeFilter ? 0xFFB7DCFF : WEATHER_PRIMARY, true);
-            filter.setOnClickListener(v -> {
-                showFavourites = selected == 1;
-                showHiddenApps = selected == 2;
-                drawerFilterFocus = selected;
-                closeLayer();
-                openDrawer(anchor);
-            });
-            layer.addView(filter, at(1020 + i * 255, 132, 250, 62));
-            filterViews[i] = filter;
-        }
-
-        linkControls(tabs[1], filterViews);
-        tabs[1].setNextFocusDownId(filterViews[activeFilter].getId());
-        ScrollView sv = new ScrollView(ctx);
-        sv.setVerticalScrollBarEnabled(true);
-        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        sv.setClipToPadding(false);
-        sv.setPadding(px(140), px(14), px(120), px(64));
-        LinearLayout sections = new LinearLayout(ctx);
-        sections.setOrientation(LinearLayout.VERTICAL);
-        sections.setClipChildren(false);
-        Map<String, String> apps = installed();
-        Map<String, Map<String, String>> groups = new LinkedHashMap<>();
-        for (String section : new String[] {"Streaming & entertainment", "Utilities", "Other apps"})
-            groups.put(section, new LinkedHashMap<>());
-        for (Map.Entry<String, String> app : apps.entrySet()) {
-            String p = app.getKey();
-            if (hiddenApps().contains(p) != showHiddenApps || (showFavourites && !dock.contains(p))) continue;
-            String group = LOGOS.containsKey(p) || STREAMING_PACKAGES.contains(p) ? "Streaming & entertainment"
-                    : UTILITY_PACKAGES.contains(p) || !isSystem(p) ? "Utilities" : "Other apps";
-            groups.get(group).put(p, app.getValue());
-        }
-        View first = null;
-        for (Map.Entry<String, Map<String, String>> group : groups.entrySet()) {
-            if (group.getValue().isEmpty()) continue;
-            TextView heading = new TextView(ctx);
-            style(heading, 36, semibold);
-            heading.setText(group.getKey());
-            heading.setTextColor(0xFFE0E7F0);
-            LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, -2);
-            headingParams.topMargin = px(24);
-            headingParams.bottomMargin = px(10);
-            sections.addView(heading, headingParams);
-            boolean firstGroup = first == null;
-            GridLayout grid = new GridLayout(ctx);
-            grid.setClipChildren(false);
-            grid.setColumnCount(5);
-            for (Map.Entry<String, String> app : group.getValue().entrySet()) {
-                View t = tile(app.getKey(), app.getValue(), 320, 202, false);
-                if (firstGroup && grid.getChildCount() < 5) t.setNextFocusUpId(filterViews[activeFilter].getId());
-                View.OnFocusChangeListener originalFocus = t.getOnFocusChangeListener();
-                t.setOnFocusChangeListener((v, focused) -> {
-                    if (originalFocus != null) originalFocus.onFocusChange(v, focused);
-                    if (focused) {
-                        drawerFocusPackage = app.getKey();
-                        hint.setText(showHiddenApps ? "Hold OK · Show app" : dock.contains(app.getKey())
-                                ? "Hold OK · Remove from favourites" : "Hold OK · Add to favourites");
-                    } else {
-                        hint.setText("Hold OK or press Menu for app options");
-                    }
-                    v.setSelected(focused);
-                });
-                if (dock.contains(app.getKey()) && !showHiddenApps) {
-                    TextView star = weatherLabel((FrameLayout)t, "★", 263, 6, 48, 48, 34, semibold, 0xFFFFD278, true);
-                    t.setContentDescription(app.getValue() + ", favourite");
-                }
-                if (app.getKey().equals(drawerFocusPackage)) first = t;
-                GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-                lp.width = px(320);
-                lp.height = px(202);
-                lp.setMargins(px(4), px(4), px(4), px(4));
-                grid.addView(t, lp);
-                if (first == null) first = t;
-            }
-            sections.addView(grid);
-        }
-        if (first == null) {
-            TextView empty = new TextView(ctx);
-            style(empty, 30, medium);
-            empty.setText(showHiddenApps ? "No hidden apps" : showFavourites ? "No favourite apps" : "No apps available");
-            sections.addView(empty);
-            first = filterViews[activeFilter];
-        }
-        sv.addView(sections);
-        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(-1, -1);
-        slp.topMargin = px(210);
-        layer.addView(sv, slp);
-        if (drawerFilterFocus >= 0) first = filterViews[drawerFilterFocus];
-        drawerFilterFocus = -1;
-        openLayer(layer, anchor, first);
-    }
-
-    // Layers stack over the home screen; only the top one can take focus.
-    void openLayer(ViewGroup layer, View returnFocus, View focus) {
-        layer.setTag(returnFocus);
-        layer.setClickable(true);
-        top().setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        layers.add(layer);
-        root.addView(layer, new FrameLayout.LayoutParams(-1, -1));
-        layer.setAlpha(0);
-        layer.animate().alpha(1).setDuration(140).start();
-        if (focus != null) focus.requestFocus();
-    }
-
-    void closeLayer() {
-        ViewGroup layer = layers.remove(layers.size() - 1);
-        root.removeView(layer);
-        if (layer == sportsDrawer) {
-            sportsDrawer = null;
-            sportsScheduleRows = null;
-            sportsScheduleStatus = null;
-        } else if (sportsDrawer != null && top() == sportsDrawer) {
-            refreshSportsSchedule();
-        }
-        top().setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        View back = (View) layer.getTag();
-        if (back != null && !back.isAttachedToWindow() && back.getTag() instanceof String) {
-            back = top().findViewWithTag(back.getTag());
-        }
-        boolean returned = back != null && back.isAttachedToWindow() && back.isShown() && back.requestFocus();
-        if (!returned && layers.isEmpty() && dockRow.getChildCount() > 0) dockRow.getChildAt(0).requestFocus();
-        else if (!returned && !layers.isEmpty()) top().requestFocus();
-        if (layers.isEmpty() && appsChanged) buildDock();
-        if (layers.isEmpty() && (ctx instanceof HomeService || ctx instanceof HomeWatcher)) HomeService.menusClosed();
-    }
-
-    ViewGroup top() {
-        return layers.isEmpty() ? base : layers.get(layers.size() - 1);
-    }
-
-    // ---- Wallpaper ----
-
-    File customWallpaper() {
-        File dir = ctx.getExternalFilesDir(null); // wallpaper.sh pushes a photo here
-        return dir == null ? null : new File(dir, "wallpaper.jpg");
-    }
-
-    List<String> choices() {
-        List<String> c = new ArrayList<>();
-        File f = customWallpaper();
-        if (f != null && f.exists()) c.add(CUSTOM);
-        for (String[] w : WALLPAPERS) c.add(w[0]);
-        return c;
-    }
 
     private void openWallpaperPicker(View anchor) {
         FrameLayout layer = new FrameLayout(ctx);
-        layer.addView(new GlassView(ctx, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(new GlassView(this, 0, 0xFF171F2A), new FrameLayout.LayoutParams(-1, -1));
         weatherLabel(layer, "Wallpaper", 140, 55, 1640, 70, 48, semibold, WEATHER_PRIMARY, false);
         View first = null;
         List<String> keys = choices();
@@ -1931,7 +2719,7 @@ public class HomeScreen extends FrameLayout {
             preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
             rounded(preview, 14);
             tile.addView(preview, at(10, 10, 500, 164));
-            String title = key.equals(CUSTOM) ? "Your photo" : key.replace('-', ' ');
+            String title = key.equals(Wallpapers.CUSTOM) ? "Your photo" : key.replace('-', ' ');
             title = title.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + title.substring(1);
             boolean selected = key.equals(wallpaperKey());
             weatherLabel(tile, (selected ? "✓ " : "") + title, 12, 176, 496, 52, 30, semibold, WEATHER_PRIMARY, true);
@@ -1954,148 +2742,25 @@ public class HomeScreen extends FrameLayout {
         openLayer(layer, anchor, first);
     }
 
-    void nextWallpaper() {
-        List<String> c = choices();
-        String next = c.get((c.indexOf(prefs.getString("wallpaper", c.get(0))) + 1) % c.size());
-        prefs.edit().putString("wallpaper", next).apply();
-        showWallpaper(next);
-        String credit = "Your photo";
-        for (String[] w : WALLPAPERS) if (w[0].equals(next)) credit = w[1];
-        showCaption(credit);
+
+    View tile(String p, String label, int w, int h, boolean inDock) {
+        View t = p.equals(MIRROR) ? mirrorTile(inDock) : tile(p,label,w,h,inDock?DOCK:DRAWER,null);
+        t.setOnLongClickListener(v -> { appMenu(v,p,inDock); return true; });
+        t.setOnKeyListener((v,key,e) -> { if(key!=KeyEvent.KEYCODE_MENU)return false; if(e.getAction()==KeyEvent.ACTION_UP)appMenu(v,p,inDock);return true; });
+        return t;
     }
-
-    // Decoding a photo takes a moment on a Fire TV Stick, so it happens off the UI thread.
-    void showWallpaper(final String key) {
-        shownWallpaper = key;
-        seenPhotoVersion = photoVersion;
-        if (key.equals(cachedKey) && cachedPhoto != null) {
-            wallView.setImageBitmap(cachedPhoto);
-            blur = cachedBlur;
-            invalidateGlass(root);
-            return;
-        }
-        new Thread(() -> {
-            Bitmap b = decode(key);
-            if (b == null) b = decode(WALLPAPERS[0][0]);
-            final Bitmap photo = b, soft = blurred(b);
-            post(() -> {
-                if (!key.equals(shownWallpaper)) return;
-                cachedKey = key;
-                cachedPhoto = photo;
-                cachedBlur = soft;
-                wallView.setImageBitmap(photo);
-                blur = soft;
-                root.invalidate();
-                invalidateGlass(root);
-            });
-        }).start();
-    }
-
-    void invalidateGlass(View v) {
-        if (v instanceof GlassView) v.invalidate();
-        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) invalidateGlass(((ViewGroup) v).getChildAt(i));
-    }
-
-    Bitmap decode(String key) {
-        try {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inJustDecodeBounds = true;
-            try (InputStream in = open(key)) { BitmapFactory.decodeStream(in, null, o); }
-            o.inSampleSize = 1;
-            while (o.outWidth / (o.inSampleSize * 2) >= screenW && o.outHeight / (o.inSampleSize * 2) >= screenH) o.inSampleSize *= 2;
-            o.inJustDecodeBounds = false;
-            try (InputStream in = open(key)) { return BitmapFactory.decodeStream(in, null, o); }
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    InputStream open(String key) throws Exception {
-        return key.equals(CUSTOM) ? new FileInputStream(customWallpaper()) : ctx.getAssets().open("wallpapers/" + key + ".jpg");
-    }
-
-    // The frosted glass: the photo shrunk to 96 pixels wide and box-blurred. Drawn stretched, it reads as blur.
-    static Bitmap blurred(Bitmap b) {
-        int w = 96, h = Math.max(1, Math.round(96f * b.getHeight() / b.getWidth()));
-        Bitmap mid = Bitmap.createScaledBitmap(b, w * 4, h * 4, true);
-        Bitmap small = Bitmap.createScaledBitmap(mid, w, h, true);
-        int[] a = new int[w * h], t = new int[w * h];
-        small.getPixels(a, 0, w, 0, 0, w, h);
-        for (int i = 0; i < 3; i++) {
-            boxPass(a, t, h, w, w, 1, 3);
-            boxPass(t, a, w, h, 1, w, 3);
-        }
-        return Bitmap.createBitmap(a, w, h, Bitmap.Config.ARGB_8888);
-    }
-
-    static void boxPass(int[] src, int[] dst, int lines, int len, int lineStep, int step, int r) {
-        for (int l = 0; l < lines; l++) {
-            int start = l * lineStep;
-            for (int i = 0; i < len; i++) {
-                int red = 0, green = 0, blue = 0, n = 0;
-                for (int k = Math.max(0, i - r); k <= Math.min(len - 1, i + r); k++, n++) {
-                    int c = src[start + k * step];
-                    red += (c >> 16) & 255;
-                    green += (c >> 8) & 255;
-                    blue += c & 255;
-                }
-                dst[start + i * step] = 0xFF000000 | (red / n) << 16 | (green / n) << 8 | blue / n;
-            }
-        }
-    }
-
-    // Draws the blurred photo exactly behind itself, so it looks like frosted glass over the wallpaper.
-    class GlassView extends FrameLayout {
-        final float radius;
-        final Paint photo = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        final Paint tint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF rect = new RectF();
-        final Matrix m = new Matrix();
-        final int[] loc = new int[2];
-        Bitmap shaderFor;
-
-        GlassView(Context c, int radius, int tintColor) {
-            super(c);
-            this.radius = px(radius);
-            tint.setColor(tintColor);
-            edge.setStyle(Paint.Style.STROKE);
-            edge.setStrokeWidth(Math.max(1, px(1.5f)));
-            edge.setColor(radius > 0 ? 0x45FFFFFF : 0);
-            setWillNotDraw(false);
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            rect.set(0, 0, getWidth(), getHeight());
-            if (blur != null) {
-                if (shaderFor != blur) {
-                    photo.setShader(new BitmapShader(blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-                    shaderFor = blur;
-                }
-                // Same centre-crop as the wallpaper, shifted to this view's place on screen.
-                float k = Math.max((float) screenW / blur.getWidth(), (float) screenH / blur.getHeight());
-                getLocationInWindow(loc);
-                m.setScale(k, k);
-                m.postTranslate((screenW - blur.getWidth() * k) / 2 - loc[0], (screenH - blur.getHeight() * k) / 2 - loc[1]);
-                photo.getShader().setLocalMatrix(m);
-                c.drawRoundRect(rect, radius, radius, photo);
-            }
-            c.drawRoundRect(rect, radius, radius, tint);
-            if (radius > 0) {
-                float e = edge.getStrokeWidth() / 2;
-                rect.inset(e, e);
-                c.drawRoundRect(rect, radius - e, radius - e, edge);
-            }
-        }
-    }
+    String wallpaperKey() { return wall.wallpaperKey(); }
+    List<String> choices() { return wall.choices(); }
+    File customWallpaper() { return wall.customWallpaper(); }
+    InputStream open(String key) throws Exception { return wall.open(key); }
+    void showWallpaper(String key) { wall.showWallpaper(key); }
 
     // ---- Helpers ----
 
     void showCaption(String text) {
         caption.setText(text);
         caption.animate().cancel();
-        caption.animate().alpha(1).setDuration(160).withEndAction(() ->
+        caption.animate().alpha(1).setStartDelay(0).setDuration(160).withEndAction(() ->
                 caption.animate().alpha(0).setStartDelay(2600).setDuration(400).start()).start();
     }
 
@@ -2111,6 +2776,25 @@ public class HomeScreen extends FrameLayout {
         v.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline o) {
                 o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), px(radius));
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    // Rounds the corners of a FIT_CENTER image where it is drawn, not the view around it, which is often wider.
+    // Some apps' icons come with rounded corners and some square: this makes them all match.
+    void roundedFit(final ImageView v) {
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline o) {
+                int vw = view.getWidth(), vh = view.getHeight(), w = vw, h = vh;
+                Drawable d = v.getDrawable();
+                if (d != null && d.getIntrinsicWidth() > 0 && d.getIntrinsicHeight() > 0) {
+                    float k = Math.min(vw / (float) d.getIntrinsicWidth(), vh / (float) d.getIntrinsicHeight());
+                    w = Math.round(d.getIntrinsicWidth() * k);
+                    h = Math.round(d.getIntrinsicHeight() * k);
+                }
+                int l = (vw - w) / 2, t = (vh - h) / 2;
+                o.setRoundRect(l, t, l + w, t + h, Math.min(w, h) * 0.22f); // about the corners of the white icons
             }
         });
         v.setClipToOutline(true);

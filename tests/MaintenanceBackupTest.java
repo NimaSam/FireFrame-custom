@@ -9,7 +9,7 @@ public class MaintenanceBackupTest {
  static void rejects(Bad b,String name)throws Exception{boolean rejected=false;try{b.run();}catch(Exception e){rejected=true;}check(rejected,name);}
  static JSONObject backup()throws Exception{return new JSONObject().put("format","FireFrame maintenance").put("schema",1).put("createdAt",1234).put("preferences",new JSONObject());}
  public static void main(String[] args)throws Exception {
-  Map<String,Object> before=new HashMap<>();before.put("text","تهران");before.put("enabled",true);before.put("count",42);before.put("time",Long.MAX_VALUE);before.put("volume",0.25f);before.put("apps",new HashSet<>(Arrays.asList("a","b")));before.put("sportsReturnUntil",123L);before.put("update_old","skip");before.put("reminder_test",true);
+  Map<String,Object> before=new HashMap<>();before.put("text","تهران");before.put("enabled",true);before.put("count",42);before.put("time",Long.MAX_VALUE);before.put("volume",0.25f);before.put("apps",new HashSet<>(Arrays.asList("a","b")));before.put("sportsReturnUntil",123L);before.put("update_old","skip");before.put("reminder_test",true);before.put("crashes","1,2,3");before.put("safe_until",123L);
   Map<String,Object> after=MaintenanceBackup.decodePreferences(new JSONObject(MaintenanceBackup.preferences(before).toString()));
   check(after.size()==6,"Transient navigation/update/reminder state omitted");
   for(String key:Arrays.asList("text","enabled","count","time","volume","apps"))check(before.get(key).equals(after.get(key)),"Typed roundtrip: "+key);

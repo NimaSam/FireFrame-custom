@@ -22,7 +22,7 @@ final class MaintenanceBackup {
         Entry(Uri uri,String name){this.uri=uri;this.name=name;}
         public String toString(){return name;}
     }
-    static boolean transientKey(String key) { return key.startsWith("update_") || key.startsWith("sportsReturn") || key.startsWith("reminder_"); }
+    static boolean transientKey(String key) { return key.equals(Safe.CRASHES) || key.equals(Safe.SAFE_UNTIL) || key.startsWith("update_") || key.startsWith("sportsReturn") || key.startsWith("reminder_"); }
     static String version(Context c,String pkg) {
         try{return c.getPackageManager().getPackageInfo(pkg,0).versionName;}catch(Exception e){return "Not installed";}
     }

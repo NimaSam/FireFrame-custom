@@ -90,7 +90,7 @@ public class MaintenanceActivity extends Activity {
         if(isFinishing()||entries.isEmpty())return;
         int count=Math.min(entries.size(),30);String[] labels=new String[count];
         for(int i=0;i<count;i++)labels[i]=entries.get(i).name.replace(MaintenanceBackup.PREFIX,"").replace(".json","");
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Restore backup · newest first").setItems(labels,(d,which)->preview(entries.get(which))).setNegativeButton("Cancel",null).create();dialog.show();enlarge(dialog.getWindow().getDecorView());
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Restore backup · newest first").setItems(labels,(d,which)->preview(entries.get(which))).setNegativeButton("Cancel",null).create();dialog.show();dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xFF171F2A));enlarge(dialog.getWindow().getDecorView());
     }
     private void preview(MaintenanceBackup.Entry entry){work("Validating backup…",()->{
         JSONObject data=MaintenanceBackup.read(this,entry);
@@ -103,7 +103,7 @@ public class MaintenanceActivity extends Activity {
         JSONObject tv=data.optJSONObject("connect");int playlists=tv==null?0:tv.optJSONArray("playlists").length();
         String summary="Created "+date(data.optLong("createdAt"))+"\nFireFrame "+data.optString("fireframeVersion")+"\n"+playlists+" IPTV playlists\n\nHome preferences will be replaced. IPTV selections are merged with existing playlists and favourites. A recovery backup is saved first.";
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Restore this backup?").setMessage(summary).setNegativeButton("Cancel",null).setPositiveButton("Restore",(d,w)->work("Restoring… Keep this screen open.",()->{MaintenanceBackup.Entry recovery=MaintenanceBackup.restore(this,data);restored=true;return "Restored successfully.\nRecovery copy: "+recovery.name;},this::refreshStatus)).create();
-        dialog.show();enlarge(dialog.getWindow().getDecorView());dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
+        dialog.show();dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xFF171F2A));enlarge(dialog.getWindow().getDecorView());dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
     }
     private void enlarge(View view){if(view instanceof TextView)((TextView)view).setTextSize(TypedValue.COMPLEX_UNIT_PX,px(30));if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)enlarge(group.getChildAt(i));}}
     private void leave(){if(busy){message.setText("Please wait for the backup or restore to finish.");return;}if(restored)startActivity(new Intent(this,MainActivity.class).putExtra("maintenance_restored",true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_NEW_TASK));finish();}

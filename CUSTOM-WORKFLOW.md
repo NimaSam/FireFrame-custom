@@ -9,7 +9,7 @@ This repository is the maintained FireFrame project for this TV setup. Its folde
 - `origin`: https://github.com/NimaSam/FireFrame-custom.git, your GitHub fork.
 - `integration/upstream`: branch for porting upstream improvements before they reach the custom branch.
 
-The GitHub fork's default branch is `custom/fire-tv`. Its original `main` branch retains upstream history. No force-push is needed. The current customization is based on upstream 1.1.4; upstream 1.5.0 has been fetched but its service/navigation refactor is not integrated. This is a tested custom snapshot, not an assertion that all latest upstream changes are included.
+The GitHub fork's default branch is `custom/fire-tv`. Its original `main` branch retains upstream history. No force-push is needed. The custom branch includes upstream 1.5.0 through commit `163d7c5`, with the existing custom features ported to its service/navigation and wallpaper/dock implementation. See [UPSTREAM-INTEGRATION.md](UPSTREAM-INTEGRATION.md) for validation and integration choices.
 
 After committing feature work and confirming the working tree is clean:
 
