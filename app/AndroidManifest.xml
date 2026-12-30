@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.fireframe.home" android:versionCode="7" android:versionName="1.1.4">
+    package="com.fireframe.weather" android:versionCode="41" android:versionName="2.0.0-rc.8">
     <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="34" />
     <!-- Android 11+ only shows a launcher the apps it asks for. -->
     <queries>
+        <package android:name="com.amazon.cast.sink" />
+        <package android:name="org.imdtv.iptvtv.fireframe" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
@@ -16,16 +18,21 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Updates from GitHub releases: see Updater. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="org.imdtv.iptvtv.fireframe.OPEN_CHANNEL" />
+    <uses-permission android:name="org.imdtv.iptvtv.fireframe.MAINTENANCE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Fire OS 6 only, see HomeWatcher. Both are granted by fireframe.sh install. -->
     <uses-permission android:name="android.permission.READ_LOGS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <application android:label="FireFrame" android:icon="@drawable/icon" android:banner="@drawable/banner"
-        android:allowBackup="false" android:hardwareAccelerated="true"
+    <application android:label="FireFrame Weather" android:icon="@drawable/icon" android:banner="@drawable/banner"
+        android:allowBackup="false" android:hardwareAccelerated="true" android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
-        <activity android:name=".MainActivity"
+        <activity android:name="com.fireframe.home.MainActivity"
             android:exported="true"
             android:launchMode="singleTask" android:stateNotNeeded="true"
             android:clearTaskOnLaunch="true" android:excludeFromRecents="true"
@@ -44,26 +51,31 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <receiver android:name=".MainActivity$Boot" android:exported="true">
+        <activity android:name="com.fireframe.home.MaintenanceActivity" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name="com.fireframe.home.WeatherLocationActivity"
+            android:exported="false" android:screenOrientation="landscape"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
+        <receiver android:name="com.fireframe.home.MainActivity$Boot" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <!-- and right after an update, so it doesn't land on Amazon's home screen -->
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-        <receiver android:name=".Updater" android:exported="false" />
+        <receiver android:name="com.fireframe.home.Updater" android:exported="false" />
         <!-- Fire TV ignores third-party home screens. This service covers Amazon's home screen with
              FireFrame whenever it opens. Turned on by fireframe.sh install, off by fireframe.sh undo. -->
-        <service android:name=".HomeService"
+        <service android:name="com.fireframe.home.HomeService"
             android:exported="true"
-            android:label="FireFrame Home button"
+            android:label="FireFrame Weather Home button"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/home_service" />
         </service>
+        <service android:name="com.fireframe.home.IranGuideJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- HomeService's job on Fire OS 6, which doesn't start accessibility services. -->
-        <service android:name=".HomeWatcher" android:exported="false" />
+        <service android:name="com.fireframe.home.HomeWatcher" android:exported="false" />
     </application>
 </manifest>

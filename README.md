@@ -1,3 +1,5 @@
+> **Custom Fire TV edition:** This is the maintained project for this setup, including weather, sports, IPTV and maintenance. See [CUSTOM-WORKFLOW.md](CUSTOM-WORKFLOW.md) for builds and upstream integration. The README below describes the original project; its upstream APK releases are not updates for this custom edition.
+
 <div align="center">
 
 <img src="docs/icon.svg" width="128" alt="FireFrame">

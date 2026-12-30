@@ -45,6 +45,49 @@ public class HomeService extends AccessibilityService {
     boolean added, showing, hideWhenMenusClose;
     final Runnable hideNow = this::hide;
 
+    private static final String IMD_TV = "org.imdtv.iptvtv";
+    private final android.os.Handler iptvHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean watchingIptv;
+    private final Runnable inspectIptv = new Runnable() {
+        @Override public void run() {
+            if (!watchingIptv) return;
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null) {
+                try {
+                    if (root.getPackageName() != null && (IMD_TV.contentEquals(root.getPackageName()) || ImdConnect.PACKAGE.contentEquals(root.getPackageName()))) {
+                        inspectIptvError(root, 0);
+                    }
+                } finally { root.recycle(); }
+            }
+            iptvHandler.postDelayed(this, 2000);
+        }
+    };
+
+    private void inspectIptvError(AccessibilityNodeInfo node, int depth) {
+        if (depth > 12) return;
+        CharSequence raw = node.getText();
+        if (raw != null) {
+            String text = raw.toString();
+            if (text.contains("ERROR_CODE_IO_BAD_HTTP_STATUS") && text.startsWith("Can't play")) {
+                if (text.contains("Varzesh TV")) IptvAvailability.reportPlayerFailure(this, "Varzesh TV");
+                if (text.contains("IRIB 3")) IptvAvailability.reportPlayerFailure(this, "IRIB 3");
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                try { inspectIptvError(child, depth + 1); } finally { child.recycle(); }
+            }
+        }
+    }
+
+    private void watchIptv(boolean active) {
+        if (watchingIptv == active) return;
+        watchingIptv = active;
+        iptvHandler.removeCallbacks(inspectIptv);
+        if (active) iptvHandler.post(inspectIptv);
+    }
+
     // Amazon's launcher sends this, unguarded, from its own goHome. It can reach us a little before the
     // launcher's window has drawn, so we cover sooner than the accessibility event alone would let us.
     final BroadcastReceiver homePressed = new BroadcastReceiver() {
@@ -101,6 +144,7 @@ public class HomeService extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         running = this;
+        LocalPlaylists.start(this);
         // The overlay window stays attached and hidden, so showing it is instant, even the first time.
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         overlay = new HomeScreen(this);
@@ -115,6 +159,7 @@ public class HomeService extends AccessibilityService {
     @Override
     public boolean onUnbind(Intent intent) {
         unregisterReceiver(homePressed);
+        watchIptv(false);
         if (added) wm.removeViewImmediate(overlay);
         added = false;
         running = null;
@@ -138,6 +183,7 @@ public class HomeService extends AccessibilityService {
         CharSequence pkg = e.getPackageName();
         if (pkg == null) return;
         String p = pkg.toString();
+        if (!IGNORED.contains(p)) watchIptv(IMD_TV.equals(p) || ImdConnect.PACKAGE.equals(p));
         if (p.equals(AMAZON_HOME)) {
             // Fire TV's settings screens live in Amazon's launcher: never cover them.
             String cls = String.valueOf(e.getClassName());

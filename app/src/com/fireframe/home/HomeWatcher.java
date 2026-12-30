@@ -81,6 +81,7 @@ public class HomeWatcher extends Service {
     public void onCreate() {
         super.onCreate();
         running = this;
+        LocalPlaylists.start(this);
         // Keeps the watcher alive when memory is short, which on a Fire TV Stick it usually is.
         startForeground(1, new Notification.Builder(this)
                 .setSmallIcon(getApplicationInfo().icon)

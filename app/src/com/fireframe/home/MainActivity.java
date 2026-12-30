@@ -14,6 +14,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        LocalPlaylists.start(this);
         screen = new HomeScreen(this);
         screen.applyExtras(getIntent());
         setContentView(screen);
@@ -22,15 +23,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent.getBooleanExtra("maintenance_restored",false)) { intent.removeExtra("maintenance_restored");setIntent(intent);recreate();return; }
         screen.applyExtras(intent);
+        screen.onShown(true);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        LocalPlaylists.start(this);
+        IranGuide.start(this);
         HomeService.pausedUntil = 0;
         HomeWatcher.start(this);
-        screen.onShown(false);
+        screen.onShown(true);
+        screen.restoreSportsReturn();
         // Once this has drawn, the overlay covering Amazon's launcher can step aside. Not sooner, or
         // Amazon's launcher shows through for a moment.
         screen.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
